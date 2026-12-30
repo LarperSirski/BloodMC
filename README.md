@@ -1,4 +1,4 @@
-# BloodMC
+# <img src="docs/logo.jpg" width="32" align="absmiddle" alt="BloodMC logo" /> BloodMC
 
 Fastest and lightest Minecraft launcher possible — written in [Blood](https://github.com/anomalyco/blood).
 
