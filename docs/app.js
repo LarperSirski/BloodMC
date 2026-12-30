@@ -81,7 +81,18 @@ function backBtn(label = "Back") {
 }
 
 const VIEWS = {
-  home: () => {
+  home: () => `
+    <div class="section-title">Menu</div>
+    <div class="menu">
+      <button class="menu-btn" data-cmd="d"><span class="key">[1]</span><span>Try Live Demo</span><span class="desc">interactive 1:1 BloodMC terminal</span></button>
+      <button class="menu-btn" data-cmd="i"><span class="key">[2]</span><span>Install</span><span class="desc">one-command Windows setup</span></button>
+      <button class="menu-btn" data-cmd="r"><span class="key">[3]</span><span>Compare RAM</span><span class="desc">vs popular launchers</span></button>
+      <button class="menu-btn" data-cmd="g"><span class="key">[4]</span><span>GitHub</span><span class="desc">source code &amp; releases</span></button>
+    </div>
+    <p class="muted">Tip: press 1–4, click an option, or type a command below.</p>
+  `,
+
+  demo: () => {
     const acct = activeAccount();
     const list = state.instances.length
       ? state.instances
@@ -110,11 +121,8 @@ const VIEWS = {
         <button class="menu-btn" data-cmd="c"><span class="key">[c]</span><span>Skin</span><span class="desc">classic / slim</span></button>
         <button class="menu-btn" data-cmd="a"><span class="key">[a]</span><span>Accounts</span><span class="desc">switch / add / delete</span></button>
         <button class="menu-btn" data-cmd="s"><span class="key">[s]</span><span>Settings</span><span class="desc">rename, RAM, delete</span></button>
-        <button class="menu-btn" data-cmd="i"><span class="key">[i]</span><span>Install BloodMC</span><span class="desc">one-command setup</span></button>
-        <button class="menu-btn" data-cmd="r"><span class="key">[r]</span><span>Compare RAM</span><span class="desc">vs popular launchers</span></button>
-        <button class="menu-btn" data-cmd="g"><span class="key">[g]</span><span>GitHub</span><span class="desc">source &amp; releases</span></button>
+        <button class="menu-btn" data-cmd="q"><span class="key">[q]</span><span>Exit Demo</span><span class="desc">back to website home</span></button>
       </div>
-      <p class="muted">Interactive demo — click anything or type commands at <code>bloodmc&gt;</code>.</p>
     `;
   },
 
@@ -386,9 +394,20 @@ function handleCommand(raw) {
     return render();
   }
 
-  // Home navigation
+  // Demo & home navigation
+  if (state.view === "home") {
+    const homeRoutes = {
+      "1": "demo", d: "demo", demo: "demo",
+      "2": "install", i: "install", install: "install",
+      "3": "compare", r: "compare", compare: "compare", ram: "compare",
+      "4": "github", g: "github", github: "github",
+    };
+    state.view = homeRoutes[cmd] || "home";
+    return render();
+  }
+
   const num = parseInt(cmd, 10);
-  if (num >= 1 && num <= state.instances.length) {
+  if (state.view === "demo" && num >= 1 && num <= state.instances.length) {
     state.selected = num - 1;
     return render();
   }
@@ -403,9 +422,12 @@ function handleCommand(raw) {
     i: "install", install: "install",
     r: "compare", compare: "compare", ram: "compare",
     g: "github", github: "github",
-    b: "home", home: "home", clear: "home",
+    d: "demo", demo: "demo",
+    q: "home", quit: "home", exit: "home",
+    b: state.view === "demo" ? "home" : "demo",
+    home: "home", clear: "home",
   };
-  state.view = routes[cmd] || "home";
+  state.view = routes[cmd] || "demo";
   render();
 }
 
