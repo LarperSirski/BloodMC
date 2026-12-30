@@ -94,3 +94,12 @@ blood build
 
 - Offline mode uses token `0` (for singleplayer / offline-mode servers).
 - `accounts.json` is stored locally in plain JSON — do not commit or share it.
+- BloodMC collects no telemetry or analytics.
+
+## Disclaimer & License
+
+**BloodMC is not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.**
+
+No Minecraft game files, JARs, or assets are included in this repository or its releases. Built with [Blood](https://github.com/anomalyco/blood). Uses the public [Modrinth API](https://modrinth.com/), [Fabric](https://fabricmc.net/) / [Quilt](https://quiltmc.org/) Meta APIs, and [Minotar](https://minotar.net/).
+
+Licensed under the [MIT License](LICENSE).
