@@ -14,7 +14,7 @@ Fastest and lightest Minecraft launcher possible — written in [Blood](https://
 irm https://raw.githubusercontent.com/LarperSirski/BloodMC/main/install.ps1 | iex
 ```
 
-Or download `bloodmc.zip` from [Releases](https://github.com/LarperSirski/BloodMC/releases/latest).
+Or download `bloodmc.exe` from [Releases](https://github.com/LarperSirski/BloodMC/releases/latest).
 
 ## Build from source
 

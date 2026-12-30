@@ -4,7 +4,7 @@ const input = document.getElementById("cmd-input");
 
 const INSTALL_CMD = "irm https://raw.githubusercontent.com/LarperSirski/BloodMC/main/install.ps1 | iex";
 const BUILD_CMD = "git clone https://github.com/LarperSirski/BloodMC.git\ncd BloodMC\nblood build\n.\\bloodmc.exe";
-const RELEASE_ZIP = "https://github.com/LarperSirski/BloodMC/releases/latest/download/bloodmc.zip";
+const RELEASE_ZIP = "https://github.com/LarperSirski/BloodMC/releases/latest/download/bloodmc.exe";
 const REPO_URL = "https://github.com/LarperSirski/BloodMC";
 
 const state = {
@@ -248,8 +248,8 @@ const VIEWS = {
     <div class="section-title">Install (Windows — One Command)</div>
     <p>Open PowerShell and run:</p>
     ${codeBox(INSTALL_CMD)}
-    <a class="dl-btn" href="${RELEASE_ZIP}" target="_blank" rel="noreferrer">Download bloodmc.zip</a>
-    <p class="muted">Downloads bloodmc.zip from the latest GitHub Release, extracts it, adds it to your PATH, checks for Java 21, and launches BloodMC.</p>
+    <a class="dl-btn" href="${RELEASE_ZIP}" target="_blank" rel="noreferrer">Download bloodmc.exe</a>
+    <p class="muted">Downloads bloodmc.exe from the latest GitHub Release, adds it to your PATH, checks for Java 21, and launches BloodMC.</p>
     <div class="section-title">Build from Source</div>
     ${codeBox(BUILD_CMD)}
     <div class="menu">${backBtn("Back")}</div>
