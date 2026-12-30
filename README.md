@@ -1,5 +1,7 @@
 # <img src="docs/logo.jpg" width="32" align="absmiddle" alt="BloodMC logo" /> BloodMC
 
+[![BloodPkg](https://bloodpkg.org/badge/larpersirski/bloodmc.svg)](https://bloodpkg.org/pkg/larpersirski/bloodmc/)
+
 Fastest and lightest Minecraft launcher possible — written in [Blood](https://github.com/anomalyco/blood).
 
 **~1.5 MB RAM** • **0% CPU idle** • **Fabric & Quilt** • **Built-in Modrinth**
