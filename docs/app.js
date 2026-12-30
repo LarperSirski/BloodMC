@@ -128,7 +128,7 @@ const VIEWS = {
 
   play: () => {
     const inst = currentInst();
-    if (!inst) return `<p class="warn">Create an instance first ([n]).</p>${backBtn()}`;
+    if (!inst) return `<p class="warn">Create an instance first ([n]).</p><div class="menu">${backBtn("Back to demo")}</div>`;
     const acct = activeAccount();
     return `
       <div class="section-title">Preparing ${esc(inst.name)} (MC ${esc(inst.version)})</div>
@@ -137,8 +137,11 @@ const VIEWS = {
       <div class="kv"><span class="k">mods</span> ${inst.mods.filter((m) => m.on).length} enabled</div>
       <div class="kv"><span class="k">memory</span> ${inst.minRam}–${inst.maxRam} MB</div>
       <div class="kv"><span class="k">prep time</span> <span class="ok">38 ms</span></div>
-      <div class="kv"><span class="k">status</span> <span class="ok">ready (web demo — install BloodMC to actually launch!)</span></div>
-      <div class="menu">${backBtn("Back to menu")}</div>
+      <p class="warn" style="margin: 12px 0;">This is a web demo — to actually launch Minecraft, install BloodMC on Windows.</p>
+      <div class="menu">
+        <button class="menu-btn" data-cmd="i"><span class="key">[i]</span><span>Install BloodMC</span><span class="desc">one-command Windows setup</span></button>
+        ${backBtn("Back to demo")}
+      </div>
     `;
   },
 
@@ -298,7 +301,7 @@ function handleCommand(raw) {
 
   if (state.view === "new_name") {
     if (!txt || cmd === "b") {
-      state.view = "home";
+      state.view = "demo";
     } else {
       state.wizard.name = txt;
       state.view = "new_loader";
@@ -308,7 +311,7 @@ function handleCommand(raw) {
 
   if (state.view === "new_loader") {
     const loaders = { "1": "Vanilla", "2": "Fabric", "3": "Quilt", "4": "Forge", "5": "NeoForge" };
-    if (cmd === "b") state.view = "home";
+    if (cmd === "b") state.view = "demo";
     else if (loaders[cmd]) {
       state.wizard.loader = loaders[cmd];
       state.view = "new_version";
@@ -318,27 +321,27 @@ function handleCommand(raw) {
 
   if (state.view === "new_version") {
     if (cmd === "b") {
-      state.view = "home";
+      state.view = "demo";
     } else {
       const idx = parseInt(cmd, 10);
       const ver = idx >= 1 && idx <= VERSIONS.length ? VERSIONS[idx - 1] : txt;
       state.instances.push({ name: state.wizard.name, loader: state.wizard.loader, version: ver, minRam: 512, maxRam: 4096, java: "auto", mods: [] });
       state.selected = state.instances.length - 1;
       state.lastNote = `Created '${state.wizard.name}' (${state.wizard.loader} • MC ${ver})`;
-      state.view = "home";
+      state.view = "demo";
     }
     return render();
   }
 
   if (state.view === "modpacks") {
     const idx = parseInt(cmd, 10);
-    if (cmd === "b") state.view = "home";
+    if (cmd === "b") state.view = "demo";
     else if (idx >= 1 && idx <= DEMO_PACKS.length) {
       const p = DEMO_PACKS[idx - 1];
       state.instances.push({ name: p.name, loader: p.loader, version: p.version, minRam: 1024, maxRam: 4096, java: "auto", mods: p.mods.map((n) => ({ name: n, on: true })) });
       state.selected = state.instances.length - 1;
       state.lastNote = `Installed '${p.name}' (${p.mods.length} mods)`;
-      state.view = "home";
+      state.view = "demo";
     }
     return render();
   }
@@ -346,7 +349,7 @@ function handleCommand(raw) {
   if (state.view === "mods") {
     const inst = currentInst();
     const idx = parseInt(cmd, 10);
-    if (cmd === "b") state.view = "home";
+    if (cmd === "b") state.view = "demo";
     else if (cmd === "i" && inst) {
       const next = DEMO_MODS[inst.mods.length % DEMO_MODS.length];
       inst.mods.push({ name: next, on: true });
@@ -358,7 +361,7 @@ function handleCommand(raw) {
   }
 
   if (state.view === "skin") {
-    if (cmd === "b") state.view = "home";
+    if (cmd === "b") state.view = "demo";
     else if (cmd === "1") { state.skin = { model: "classic", source: "demo" }; state.lastNote = "Saved classic skin"; }
     else if (cmd === "2") { state.skin = { model: "slim", source: "demo" }; state.lastNote = "Saved slim skin"; }
     return render();
@@ -366,7 +369,7 @@ function handleCommand(raw) {
 
   if (state.view === "accounts") {
     const idx = parseInt(cmd, 10);
-    if (cmd === "b") state.view = "home";
+    if (cmd === "b") state.view = "demo";
     else if (idx >= 1 && idx <= state.accounts.length) {
       state.accounts.forEach((a, i) => (a.active = i === idx - 1));
       state.lastNote = `Active account: ${state.accounts[idx - 1].name}`;
@@ -380,7 +383,7 @@ function handleCommand(raw) {
 
   if (state.view === "settings") {
     const inst = currentInst();
-    if (cmd === "b") state.view = "home";
+    if (cmd === "b") state.view = "demo";
     else if (cmd === "r" && inst) {
       inst.maxRam = inst.maxRam === 2048 ? 3072 : inst.maxRam === 3072 ? 4096 : 2048;
       state.lastNote = `Max RAM set to ${inst.maxRam} MB`;
@@ -389,8 +392,20 @@ function handleCommand(raw) {
       state.instances.splice(state.selected, 1);
       state.selected = 0;
       state.lastNote = `Deleted '${removed}'`;
-      state.view = "home";
+      state.view = "demo";
     }
+    return render();
+  }
+
+  if (state.view === "install" || state.view === "compare" || state.view === "github") {
+    if (cmd === "b" || cmd === "q" || cmd === "home") state.view = "home";
+    else if (cmd === "d" || cmd === "demo") state.view = "demo";
+    return render();
+  }
+
+  if (state.view === "play") {
+    if (cmd === "i" || cmd === "install") state.view = "install";
+    else if (cmd === "b" || cmd === "q") state.view = "demo";
     return render();
   }
 
