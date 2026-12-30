@@ -185,3 +185,18 @@ window.addEventListener("keydown", (e) => {
 });
 
 render("home");
+
+const statusBar = document.getElementById("status-bar");
+function tickStats(spike = false) {
+  if (!statusBar) return;
+  const ram = spike
+    ? (1.7 + Math.random() * 0.4).toFixed(1)
+    : (1.3 + Math.random() * 0.4).toFixed(1);
+  const cpu = spike
+    ? (0.3 + Math.random() * 0.5).toFixed(1)
+    : (Math.random() < 0.65 ? "0.0" : (0.1 + Math.random() * 0.1).toFixed(1));
+  statusBar.textContent = `bloodmc.exe — ${ram} MB RAM • ${cpu}% CPU`;
+}
+setInterval(() => tickStats(false), 2200);
+screen.addEventListener("click", () => tickStats(true));
+
