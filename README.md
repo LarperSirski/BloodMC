@@ -33,12 +33,22 @@ No Electron. No browser engine. **1.5 MB RAM** in Task Manager.
 
 ## How to Install (Windows)
 
-### 1. Install requirements
-- **Git:** `winget install --id Git.Git -e --source winget`
-- **Java 21** (recommended for Minecraft 1.20.5+): `winget install EclipseAdoptium.Temurin.21.JDK`
-- **Blood compiler (`0.0.28`):** download from https://github.com/anomalyco/blood/releases and add it to your `PATH`.
+### One-command install (recommended)
 
-### 2. Download & build BloodMC
+Open PowerShell and run:
+
+```powershell
+irm https://raw.githubusercontent.com/LarperSirski/BloodMC/main/install.ps1 | iex
+```
+
+This downloads `bloodmc.exe` from the latest GitHub Release, adds it to your `PATH`, checks for Java 21, and launches BloodMC.
+
+### Build from source
+
+1. Install **Git:** `winget install --id Git.Git -e --source winget`
+2. Install **Java 21** (recommended for Minecraft 1.20.5+): `winget install EclipseAdoptium.Temurin.21.JDK`
+3. Install **Blood (`0.0.28`):** https://github.com/anomalyco/blood/releases
+4. Clone and build:
 
 ```powershell
 git clone https://github.com/LarperSirski/BloodMC.git
