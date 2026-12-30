@@ -282,6 +282,7 @@ const VIEWS = {
     <div class="kv"><span class="k">Repository</span> <a class="link" href="${REPO_URL}" target="_blank" rel="noreferrer">${REPO_URL}</a></div>
     <div class="kv"><span class="k">Releases</span> <a class="link" href="${REPO_URL}/releases" target="_blank" rel="noreferrer">${REPO_URL}/releases</a></div>
     <div class="kv"><span class="k">Language</span> Blood (0.0.28)</div>
+    <div class="kv"><span class="k">Credits</span> LarperSirski + AI</div>
     <div class="menu">${backBtn("Back")}</div>
   `,
 };

@@ -31,6 +31,10 @@ blood build
 
 Found a bug or want a feature? Open an issue on [GitHub Issues](https://github.com/LarperSirski/BloodMC/issues).
 
+## Credits
+
+Built by **LarperSirski + AI**.
+
 ## License
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
