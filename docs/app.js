@@ -88,8 +88,9 @@ const VIEWS = {
       <button class="menu-btn" data-cmd="i"><span class="key">[2]</span><span>Install</span><span class="desc">one-command Windows setup</span></button>
       <button class="menu-btn" data-cmd="r"><span class="key">[3]</span><span>Compare RAM</span><span class="desc">vs popular launchers</span></button>
       <button class="menu-btn" data-cmd="g"><span class="key">[4]</span><span>GitHub</span><span class="desc">source code &amp; releases</span></button>
+      <button class="menu-btn" data-cmd="u"><span class="key">[5]</span><span>Issues</span><span class="desc">report bugs &amp; request features</span></button>
     </div>
-    <p class="muted">Tip: press 1–4, click an option, or type a command below.</p>
+    <p class="muted">Tip: press 1–5, click an option, or type a command below.</p>
   `,
 
   demo: () => {
@@ -268,6 +269,14 @@ const VIEWS = {
     <div class="menu">${backBtn("Back")}</div>
   `,
 
+  issues: () => `
+    <div class="section-title">Issues &amp; Feedback</div>
+    <div class="kv"><span class="k">Browse</span> <a class="link" href="${REPO_URL}/issues" target="_blank" rel="noreferrer">${REPO_URL}/issues</a></div>
+    <div class="kv"><span class="k">New issue</span> <a class="link" href="${REPO_URL}/issues/new" target="_blank" rel="noreferrer">${REPO_URL}/issues/new</a></div>
+    <p class="muted">Report bugs, share crash output, or suggest features directly on GitHub.</p>
+    <div class="menu">${backBtn("Back")}</div>
+  `,
+
   github: () => `
     <div class="section-title">GitHub</div>
     <div class="kv"><span class="k">Repository</span> <a class="link" href="${REPO_URL}" target="_blank" rel="noreferrer">${REPO_URL}</a></div>
@@ -397,7 +406,7 @@ function handleCommand(raw) {
     return render();
   }
 
-  if (state.view === "install" || state.view === "compare" || state.view === "github") {
+  if (state.view === "install" || state.view === "compare" || state.view === "github" || state.view === "issues") {
     if (cmd === "b" || cmd === "q" || cmd === "home") state.view = "home";
     else if (cmd === "d" || cmd === "demo") state.view = "demo";
     return render();
@@ -416,6 +425,7 @@ function handleCommand(raw) {
       "2": "install", i: "install", install: "install",
       "3": "compare", r: "compare", compare: "compare", ram: "compare",
       "4": "github", g: "github", github: "github",
+      "5": "issues", u: "issues", issues: "issues", issue: "issues",
     };
     state.view = homeRoutes[cmd] || "home";
     return render();
