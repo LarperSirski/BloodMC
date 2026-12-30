@@ -3,10 +3,17 @@ const form = document.getElementById("prompt-form");
 const input = document.getElementById("cmd-input");
 
 const INSTALL_CMD = "irm https://raw.githubusercontent.com/LarperSirski/BloodMC/main/install.ps1 | iex";
+const BUILD_CMD = "git clone https://github.com/LarperSirski/BloodMC.git\ncd BloodMC\nblood build\n.\\bloodmc.exe";
+const RELEASE_EXE = "https://github.com/LarperSirski/BloodMC/releases/latest/download/bloodmc.exe";
 const REPO_URL = "https://github.com/LarperSirski/BloodMC";
 
 function backButton() {
   return `<div class="menu"><button class="menu-btn" data-go="home"><span class="key">[b]</span><span>Back to menu</span></button></div>`;
+}
+
+function codeBox(text) {
+  const safe = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return `<div class="code-box"><button class="copy-btn" data-copy="${safe}">Copy</button><code>${safe}</code></div>`;
 }
 
 const VIEWS = {
@@ -14,28 +21,68 @@ const VIEWS = {
     <div class="section-title">Menu</div>
     <div class="menu">
       <button class="menu-btn" data-go="install"><span class="key">[1]</span><span>Install</span><span class="desc">one-command Windows setup</span></button>
-      <button class="menu-btn" data-go="guide"><span class="key">[2]</span><span>Guide</span><span class="desc">controls &amp; quick start</span></button>
-      <button class="menu-btn" data-go="features"><span class="key">[3]</span><span>Features</span><span class="desc">what's built in</span></button>
-      <button class="menu-btn" data-go="changelog"><span class="key">[4]</span><span>Changelog</span><span class="desc">v0.1.0 release notes</span></button>
-      <button class="menu-btn" data-go="screenshots"><span class="key">[5]</span><span>Screenshots</span><span class="desc">real terminal UI + 1.5 MB RAM</span></button>
-      <button class="menu-btn" data-go="github"><span class="key">[6]</span><span>GitHub</span><span class="desc">source code &amp; releases</span></button>
+      <button class="menu-btn" data-go="compare"><span class="key">[2]</span><span>Compare</span><span class="desc">idle RAM vs popular launchers</span></button>
+      <button class="menu-btn" data-go="guide"><span class="key">[3]</span><span>Guide</span><span class="desc">controls &amp; quick start</span></button>
+      <button class="menu-btn" data-go="features"><span class="key">[4]</span><span>Features</span><span class="desc">what's built in</span></button>
+      <button class="menu-btn" data-go="changelog"><span class="key">[5]</span><span>Changelog</span><span class="desc">v0.1.0 release notes</span></button>
+      <button class="menu-btn" data-go="screenshots"><span class="key">[6]</span><span>Screenshots</span><span class="desc">real terminal UI + 1.5 MB RAM</span></button>
+      <button class="menu-btn" data-go="github"><span class="key">[7]</span><span>GitHub</span><span class="desc">source code &amp; releases</span></button>
     </div>
-    <p class="muted">Tip: press keys 1–6, click an item, or type a command below.</p>
+    <p class="muted">Tip: press keys 1–7, click an item, or type <code>play</code> below.</p>
   `,
 
   install: () => `
     <div class="section-title">Install (Windows — One Command)</div>
     <p>Open PowerShell and run:</p>
-    <div class="code-box">
-      <button class="copy-btn" data-copy="${INSTALL_CMD}">Copy</button>
-      <code>${INSTALL_CMD}</code>
-    </div>
+    ${codeBox(INSTALL_CMD)}
+    <a class="dl-btn" href="${RELEASE_EXE}" target="_blank" rel="noreferrer">Download bloodmc.exe</a>
     <p class="muted">Downloads bloodmc.exe from the latest GitHub Release, adds it to your PATH, checks for Java 21, and launches BloodMC.</p>
     <div class="section-title">Build from Source</div>
-    <div class="code-box"><code>git clone https://github.com/LarperSirski/BloodMC.git
-cd BloodMC
-blood build
-.\\bloodmc.exe</code></div>
+    ${codeBox(BUILD_CMD)}
+    ${backButton()}
+  `,
+
+  compare: () => `
+    <div class="section-title">Idle Launcher RAM Comparison</div>
+    <p class="muted">Approximate idle RAM before Minecraft itself starts (lower is better):</p>
+    <div class="chart">
+      <div class="bar-row">
+        <span class="bar-label self">BloodMC</span>
+        <div class="bar-track"><div class="bar-fill self" style="width: 1%"></div></div>
+        <span class="bar-val self">~1.5 MB</span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-label">Prism Launcher</span>
+        <div class="bar-track"><div class="bar-fill" style="width: 47%"></div></div>
+        <span class="bar-val">~80–200 MB</span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-label">Badlion Client</span>
+        <div class="bar-track"><div class="bar-fill" style="width: 58%"></div></div>
+        <span class="bar-val">~100–250 MB</span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-label">Lunar Client</span>
+        <div class="bar-track"><div class="bar-fill" style="width: 67%"></div></div>
+        <span class="bar-val">~150–250 MB</span>
+      </div>
+      <div class="bar-row">
+        <span class="bar-label">Modrinth App</span>
+        <div class="bar-track"><div class="bar-fill" style="width: 85%"></div></div>
+        <span class="bar-val">~200–300+ MB</span>
+      </div>
+    </div>
+    <p class="muted">BloodMC figure measured directly in Windows Task Manager. Other launchers vary by OS, version, and background webview/cache (all values are approximate idle estimates).</p>
+    ${backButton()}
+  `,
+
+  play: () => `
+    <div class="section-title">Launching My Survival (MC 1.21.4)</div>
+    <div class="kv"><span class="k">cache check</span> <span class="ok">ok (84 libs, 4041 assets)</span></div>
+    <div class="kv"><span class="k">loader</span> Fabric</div>
+    <div class="kv"><span class="k">java</span> Java 21 (x86_64)</div>
+    <div class="kv"><span class="k">prep time</span> <span class="ok">42 ms</span></div>
+    <div class="kv"><span class="k">status</span> simulated preview — install BloodMC to play!</div>
     ${backButton()}
   `,
 
@@ -148,19 +195,23 @@ function runCommand(raw) {
   const map = {
     "1": "install",
     install: "install",
-    "2": "guide",
+    "2": "compare",
+    compare: "compare",
+    ram: "compare",
+    "3": "guide",
     guide: "guide",
     help: "guide",
-    "3": "features",
+    "4": "features",
     features: "features",
-    "4": "changelog",
+    "5": "changelog",
     changelog: "changelog",
-    "5": "screenshots",
+    "6": "screenshots",
     screenshots: "screenshots",
     shots: "screenshots",
-    "6": "github",
+    "7": "github",
     github: "github",
     repo: "github",
+    play: "play",
     b: "home",
     back: "home",
     menu: "home",
@@ -178,7 +229,7 @@ form.addEventListener("submit", (e) => {
 
 window.addEventListener("keydown", (e) => {
   if (document.activeElement === input && input.value.length > 0) return;
-  if (["1", "2", "3", "4", "5", "6", "b", "B"].includes(e.key)) {
+  if (["1", "2", "3", "4", "5", "6", "7", "b", "B"].includes(e.key)) {
     e.preventDefault();
     runCommand(e.key);
   }
