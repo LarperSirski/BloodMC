@@ -1,0 +1,159 @@
+namespace bloodmc
+
+/// Search result entry returned by Modrinth `/v2/search`.
+@derive(Eq, Show)
+pub struct ModrinthHit {
+    pub project_id: str,
+    pub slug: str,
+    pub title: str,
+    pub description: str,
+    pub downloads: u64,
+}
+
+/// Downloadable mod file entry from Modrinth `/v2/project/<id>/version`.
+@derive(Eq, Show)
+pub struct ModrinthFile {
+    pub filename: str,
+    pub url: str,
+    pub sha1: str,
+    pub size: i64,
+}
+
+/// Parses Modrinth `/v2/search` JSON response.
+pub fn parse_modrinth_search(src: str) -> Vec<ModrinthHit> fails { std.json.Bad } {
+    let out: Vec<ModrinthHit> = Vec.new()
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    if root.opt_field("hits")? is .Some(hc) {
+        let cur = hc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            out.push(ModrinthHit {
+                project_id: item.str_or("project_id", "")?,
+                slug: item.str_or("slug", "")?,
+                title: item.str_or("title", "")?,
+                description: item.str_or("description", "")?,
+                downloads: item.u64_or("downloads", 0)?,
+            })
+        }
+    }
+    move out
+}
+
+/// Picks the first primary (or first available) file from Modrinth `/v2/project/<id>/version`.
+pub fn parse_modrinth_latest_file(src: str) -> Option<ModrinthFile> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let cur = root
+    let .Some(ver) = cur.next_elem()? else { return .None }
+    if ver.opt_field("files")? is .Some(fc) {
+        let fcur = fc
+        let fallback: Option<ModrinthFile> = .None
+        loop {
+            let .Some(f) = fcur.next_elem()? else { break }
+            let url = f.str_or("url", "")?
+            let filename = f.str_or("filename", "")?
+            let primary = f.bool_or("primary", false)?
+            let size = f.i64_or("size", -1)?
+            let sha1 = ""
+            if f.opt_field("hashes")? is .Some(hc) {
+                sha1 = hc.str_or("sha1", "")?
+            }
+            if (!url.is_empty() && !filename.is_empty()) {
+                let mf = ModrinthFile { filename, url, sha1, size }
+                if (primary) {
+                    return .Some(mf)
+                }
+                if (fallback.is_none()) {
+                    fallback = .Some(mf)
+                }
+            }
+        }
+        return fallback
+    }
+    .None
+}
+
+/// Builds a Modrinth search URL filtered by `mc_version` and lowercase loader (`fabric`, `quilt`, `forge`, `neoforge`).
+pub fn modrinth_search_url(query: str, mc_version: str, loader_name: str, limit: u64 = 8) -> str {
+    let lower_loader = std.text.ascii_lower_str(loader_name)
+    let facets = if (lower_loader == "vanilla" || lower_loader.is_empty()) {
+        "[[\"project_type:mod\"],[\"versions:$mc_version\"]]"
+    } else {
+        "[[\"project_type:mod\"],[\"versions:$mc_version\"],[\"categories:$lower_loader\"]]"
+    }
+    "https://api.modrinth.com/v2/search?query=${url_encode(query)}&limit=$limit&facets=${url_encode(facets)}"
+}
+
+/// Builds a Modrinth version-list URL filtered by `mc_version` and loader.
+pub fn modrinth_versions_url(project_id: str, mc_version: str, loader_name: str) -> str {
+    let lower_loader = std.text.ascii_lower_str(loader_name)
+    let gv = "[\"$mc_version\"]"
+    if (lower_loader == "vanilla" || lower_loader.is_empty()) {
+        "https://api.modrinth.com/v2/project/$project_id/version?game_versions=${url_encode(gv)}"
+    } else {
+        let ld = "[\"$lower_loader\"]"
+        "https://api.modrinth.com/v2/project/$project_id/version?game_versions=${url_encode(gv)}&loaders=${url_encode(ld)}"
+    }
+}
+
+/// Performs a simple HTTPS GET with a BloodMC `User-Agent` (required by Modrinth API).
+fn modrinth_get_json(url: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(curl_exe_name())
+    cmd.args.push("--fail")
+    cmd.args.push("--silent")
+    cmd.args.push("--show-error")
+    cmd.args.push("--location")
+    cmd.args.push("--connect-timeout")
+    cmd.args.push("15")
+    cmd.args.push("-H")
+    cmd.args.push("User-Agent: BloodMC/0.1.0 (https://github.com/LarperSirski/BloodMC)")
+    cmd.args.push(url.clone())
+    let res = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.sys.Nonzero { .. } => fail io_err("Modrinth request failed"),
+    }
+    res.stdout
+}
+
+/// Searches Modrinth for mods compatible with `(mc_version, loader_name)`.
+pub fn modrinth_search_mods(query: str, mc_version: str, loader_name: str) -> Vec<ModrinthHit> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let url = modrinth_search_url(query, mc_version, loader_name, 8)
+    let body = modrinth_get_json(url)?
+    parse_modrinth_search(body)?
+}
+
+/// Downloads and SHA-1 verifies the latest compatible version of `project_id` into `mods_dir`.
+pub fn modrinth_install_mod(
+    project_id: str,
+    mc_version: str,
+    loader_name: str,
+    mods_dir: str,
+) -> ModrinthFile needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let url = modrinth_versions_url(project_id, mc_version, loader_name)
+    let body = modrinth_get_json(url)?
+    let .Some(mf) = parse_modrinth_latest_file(body)? else {
+        fail io_err("No compatible version found for $loader_name $mc_version")
+    }
+    std.sys.Fs.make_dir_all(mods_dir)?
+    let dest = std.path.join(mods_dir, mf.filename)
+    let _ = download_file_verified(mf.url, dest, mf.sha1, mf.size, false, false)?
+    move mf
+}
+
+test "parse modrinth search response" {
+    let raw = "{\"hits\":[{\"project_id\":\"AANobbMI\",\"slug\":\"sodium\",\"title\":\"Sodium\",\"description\":\"Modern rendering engine\",\"downloads\":1000000}]}"
+    let hits = parse_modrinth_search(raw)?
+    assert hits.len() == 1
+    assert hits[0].title == "Sodium"
+    assert hits[0].project_id == "AANobbMI"
+}
+
+test "parse modrinth version file prefers primary" {
+    let raw = "[{\"files\":[{\"filename\":\"dev.jar\",\"url\":\"https://example.invalid/dev.jar\",\"primary\":false,\"size\":10,\"hashes\":{\"sha1\":\"aaa\"}},{\"filename\":\"sodium.jar\",\"url\":\"https://example.invalid/sodium.jar\",\"primary\":true,\"size\":20,\"hashes\":{\"sha1\":\"bbb\"}}]}]"
+    if parse_modrinth_latest_file(raw)? is .Some(f) {
+        assert f.filename == "sodium.jar"
+        assert f.sha1 == "bbb"
+        assert f.size == 20
+    } else {
+        assert false
+    }
+}

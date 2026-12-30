@@ -1,0 +1,347 @@
+namespace bloodmc
+
+/// Official Mojang version manifest v2 URL.
+pub const MOJANG_MANIFEST_URL: str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+
+/// Official Mojang assets CDN base URL.
+pub const MOJANG_RESOURCES_BASE: str = "https://resources.download.minecraft.net"
+
+/// Official Mojang libraries CDN base URL.
+pub const MOJANG_LIBRARIES_BASE: str = "https://libraries.minecraft.net"
+
+/// Single version entry from Mojang's `version_manifest_v2.json`.
+@derive(Eq, Show)
+pub struct ManifestVersion {
+    pub id: str,
+    pub ver_type: str,
+    pub url: str,
+    pub sha1: str,
+}
+
+/// Parsed Mojang `version_manifest_v2.json`.
+pub struct VersionManifest {
+    pub latest_release: str,
+    pub latest_snapshot: str,
+    pub versions: Vec<ManifestVersion>,
+}
+
+/// Finds a version entry by exact Minecraft version ID (e.g. `"1.21.4"`).
+pub fn VersionManifest.find(m: VersionManifest, id: str) -> Option<ManifestVersion> {
+    for v in m.versions {
+        if (v.id == id) {
+            return .Some(ManifestVersion {
+                id: v.id.clone(),
+                ver_type: v.ver_type.clone(),
+                url: v.url.clone(),
+                sha1: v.sha1.clone(),
+            })
+        }
+    }
+    .None
+}
+
+/// Parses Mojang's `version_manifest_v2.json` via zero-DOM `std.json.Cursor`.
+pub fn parse_version_manifest(src: str) -> VersionManifest fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let latest_release = ""
+    let latest_snapshot = ""
+    if root.opt_field("latest")? is .Some(lc) {
+        latest_release = lc.str_or("release", "")?
+        latest_snapshot = lc.str_or("snapshot", "")?
+    }
+    let versions: Vec<ManifestVersion> = Vec.new()
+    if root.opt_field("versions")? is .Some(vc) {
+        let cur = vc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            versions.push(ManifestVersion {
+                id: item.str_or("id", "")?,
+                ver_type: item.str_or("type", "")?,
+                url: item.str_or("url", "")?,
+                sha1: item.str_or("sha1", "")?,
+            })
+        }
+    }
+    VersionManifest {
+        latest_release,
+        latest_snapshot,
+        versions: move versions,
+    }
+}
+
+/// One launch argument entry from Mojang's `arguments.game` or `arguments.jvm`.
+pub struct MojangArg {
+    pub values: Vec<str>,
+    pub rules: Vec<Rule>,
+}
+
+/// Parsed official Mojang `<version>.json` metadata.
+pub struct MojangVersion {
+    pub id: str,
+    pub ver_type: str,
+    pub main_class: str,
+    pub java_major: u64,
+    pub minecraft_arguments: str,
+    pub game_args: Vec<MojangArg>,
+    pub jvm_args: Vec<MojangArg>,
+    pub asset_index: Option<AssetIndexInfo>,
+    pub client_download: Option<DownloadInfo>,
+    pub libraries: Vec<Library>,
+}
+
+fn parse_mojang_arg_list(c: std.json.Cursor) -> Vec<MojangArg> fails { std.json.Bad } {
+    let out: Vec<MojangArg> = Vec.new()
+    let cur = c
+    loop {
+        let .Some(item) = cur.next_elem()? else { break }
+        let kind = item.kind()?
+        if (kind == .Str) {
+            out.push(MojangArg { values: [item.as_str()?], rules: Vec.new() })
+        } else if (kind == .Object) {
+            let rules = if item.opt_field("rules")? is .Some(rc) {
+                parse_rules_cursor(rc)?
+            } else {
+                Vec.new()
+            }
+            let values: Vec<str> = Vec.new()
+            if item.opt_field("value")? is .Some(vc) {
+                let vk = vc.kind()?
+                if (vk == .Str) {
+                    values.push(vc.as_str()?)
+                } else if (vk == .Array) {
+                    let vcur = vc
+                    loop {
+                        let .Some(s) = vcur.next_elem()? else { break }
+                        if (s.kind()? == .Str) {
+                            values.push(s.as_str()?)
+                        }
+                    }
+                }
+            }
+            if (!values.is_empty()) {
+                out.push(MojangArg { values: move values, rules: move rules })
+            }
+        }
+    }
+    move out
+}
+
+/// Parses an official Mojang `<version>.json` document via zero-DOM `std.json.Cursor`.
+pub fn parse_mojang_version(src: str) -> MojangVersion fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let id = root.str_or("id", "")?
+    let ver_type = root.str_or("type", "release")?
+    let main_class = root.str_or("mainClass", "net.minecraft.client.main.Main")?
+    let minecraft_arguments = root.str_or("minecraftArguments", "")?
+
+    let java_major: u64 = 0
+    if root.opt_field("javaVersion")? is .Some(jc) {
+        java_major = jc.u64_or("majorVersion", 0)?
+    }
+
+    let asset_index: Option<AssetIndexInfo> = .None
+    if root.opt_field("assetIndex")? is .Some(ac) {
+        asset_index = .Some(AssetIndexInfo {
+            id: ac.str_or("id", "legacy")?,
+            url: ac.str_or("url", "")?,
+            sha1: ac.str_or("sha1", "")?,
+            size: ac.i64_or("size", -1)?,
+            total_size: ac.i64_or("totalSize", -1)?,
+        })
+    }
+
+    let client_download: Option<DownloadInfo> = .None
+    if root.opt_field("downloads")? is .Some(dc) {
+        if dc.opt_field("client")? is .Some(cc) {
+            client_download = .Some(DownloadInfo {
+                path: cc.str_or("path", "")?,
+                url: cc.str_or("url", "")?,
+                sha1: cc.str_or("sha1", "")?,
+                size: cc.i64_or("size", -1)?,
+            })
+        }
+    }
+
+    let game_args: Vec<MojangArg> = Vec.new()
+    let jvm_args: Vec<MojangArg> = Vec.new()
+    if root.opt_field("arguments")? is .Some(argc) {
+        if argc.opt_field("game")? is .Some(gc) {
+            game_args = parse_mojang_arg_list(gc)?
+        }
+        if argc.opt_field("jvm")? is .Some(jmc) {
+            jvm_args = parse_mojang_arg_list(jmc)?
+        }
+    }
+
+    let libraries: Vec<Library> = Vec.new()
+    if root.opt_field("libraries")? is .Some(lc) {
+        let cur = lc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            libraries.push(parse_library_cursor(item)?)
+        }
+    }
+
+    MojangVersion {
+        id,
+        ver_type,
+        main_class,
+        java_major,
+        minecraft_arguments,
+        game_args: move game_args,
+        jvm_args: move jvm_args,
+        asset_index: move asset_index,
+        client_download: move client_download,
+        libraries: move libraries,
+    }
+}
+
+/// Evaluates rule-guarded Mojang argument entries for the given host platform.
+pub fn resolve_mojang_args(
+    entries: Vec<MojangArg>,
+    host_os: OpSys,
+    host_arch: Arch,
+    is_demo: bool = false,
+    has_custom_res: bool = false,
+) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for entry in entries {
+        if (rules_allow(entry.rules, host_os, host_arch, is_demo, has_custom_res)) {
+            for v in entry.values {
+                out.push(v.clone())
+            }
+        }
+    }
+    move out
+}
+
+/// Converts a `MojangVersion` into a `LaunchProfile` for classpath & launch planning.
+pub fn mojang_to_launch_profile(
+    mv: MojangVersion,
+    host_os: OpSys,
+    host_arch: Arch,
+    libraries_dir: str,
+    is_demo: bool = false,
+) -> LaunchProfile {
+    let p = launch_profile_new()
+    p.minecraft_version = mv.id.clone()
+    p.minecraft_version_type = mv.ver_type.clone()
+    p.main_class = mv.main_class.clone()
+    p.minecraft_arguments = mv.minecraft_arguments.clone()
+    if mv.asset_index is .Some(ai) {
+        p.asset_index = .Some(AssetIndexInfo {
+            id: ai.id.clone(),
+            url: ai.url.clone(),
+            sha1: ai.sha1.clone(),
+            size: ai.size,
+            total_size: ai.total_size,
+        })
+    }
+    if (mv.java_major > 0) {
+        p.compatible_java_majors.push(mv.java_major)
+    }
+    for a in resolve_mojang_args(mv.jvm_args, host_os, host_arch, is_demo, false) {
+        p.jvm_args.push(a.clone())
+    }
+    if (!mv.game_args.is_empty() && p.minecraft_arguments.is_empty()) {
+        let resolved_game = resolve_mojang_args(mv.game_args, host_os, host_arch, is_demo, false)
+        // Store joined pattern only when none of the resolved tokens contain raw spaces;
+        // launch.blood handles token replacement per entry.
+        p.minecraft_arguments = std.text.join(resolved_game, " ")
+    }
+    for lib in mv.libraries {
+        let copy = lib.clone_lib()
+        copy.storage_prefix = libraries_dir.clone()
+        p.apply_library(copy, host_os, host_arch)
+    }
+    move p
+}
+
+/// Single asset object from Mojang's `assets/indexes/<id>.json`.
+@derive(Eq, Show)
+pub struct AssetObject {
+    pub name: str,
+    pub hash: str,
+    pub size: u64,
+}
+
+/// Returns the relative object path `<prefix>/<hash>` for a Mojang asset SHA-1 hash.
+pub fn asset_object_rel_path(hash: str) -> str {
+    if (hash.len() < 2) {
+        return hash.clone()
+    }
+    let prefix = hash[0..2]
+    std.path.join(prefix, hash)
+}
+
+/// Returns the official Mojang download URL for an asset SHA-1 hash.
+pub fn asset_object_url(hash: str) -> str {
+    if (hash.len() < 2) {
+        return ""
+    }
+    let prefix = hash[0..2]
+    "$MOJANG_RESOURCES_BASE/$prefix/$hash"
+}
+
+/// Parses Mojang's `assets/indexes/<id>.json` via zero-DOM `std.json.Cursor`.
+pub fn parse_asset_index(src: str) -> Vec<AssetObject> fails { std.json.Bad } {
+    let out: Vec<AssetObject> = Vec.new()
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    if root.opt_field("objects")? is .Some(objs) {
+        let cur = objs
+        loop {
+            let .Some(f) = cur.next_field()? else { break }
+            let name = std.text.from_utf8_slice(f.key_raw) catch { _ => continue }
+            let hash = f.value.str_or("hash", "")?
+            let size = f.value.u64_or("size", 0)?
+            if (!hash.is_empty()) {
+                out.push(AssetObject { name, hash, size })
+            }
+        }
+    }
+    move out
+}
+
+test "parse mojang version manifest v2" {
+    let raw = "{\"latest\":{\"release\":\"1.21.4\",\"snapshot\":\"25w01a\"},\"versions\":[{\"id\":\"1.21.4\",\"type\":\"release\",\"url\":\"https://piston-meta.mojang.com/v1/packages/abc/1.21.4.json\",\"sha1\":\"abc123\"},{\"id\":\"1.20.4\",\"type\":\"release\",\"url\":\"https://piston-meta.mojang.com/v1/packages/def/1.20.4.json\",\"sha1\":\"def456\"}]}"
+    let m = parse_version_manifest(raw)?
+    assert m.latest_release == "1.21.4"
+    assert m.latest_snapshot == "25w01a"
+    assert m.versions.len() == 2
+    let found = m.find("1.21.4")
+    assert found.is_some()
+    if found is .Some(v) {
+        assert v.sha1 == "abc123"
+    }
+    assert m.find("9.99.9").is_none()
+}
+
+test "parse mojang version json with ruled arguments" {
+    let raw = "{\"id\":\"1.21.4\",\"type\":\"release\",\"mainClass\":\"net.minecraft.client.main.Main\",\"javaVersion\":{\"majorVersion\":21},\"assetIndex\":{\"id\":\"19\",\"url\":\"https://example.invalid/19.json\",\"sha1\":\"aaa\",\"size\":100,\"totalSize\":200},\"downloads\":{\"client\":{\"url\":\"https://example.invalid/client.jar\",\"sha1\":\"bbb\",\"size\":300}},\"arguments\":{\"game\":[\"--username\",\"$${auth_player_name}\",{\"rules\":[{\"action\":\"allow\",\"features\":{\"is_demo_user\":true}}],\"value\":\"--demo\"}],\"jvm\":[{\"rules\":[{\"action\":\"allow\",\"os\":{\"name\":\"windows\"}}],\"value\":[\"-XX:HeapDumpPath=MojangTricksIntelDriversForPerformance_javaw.exe_minecraft.exe.heapdump\"]},\"-Djava.library.path=$${natives_directory}\"]},\"libraries\":[{\"name\":\"org.ow2.asm:asm:9.7.1\",\"downloads\":{\"artifact\":{\"path\":\"org/ow2/asm/asm/9.7.1/asm-9.7.1.jar\",\"url\":\"https://libraries.minecraft.net/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar\",\"sha1\":\"ccc\",\"size\":123}}}]}"
+    let mv = parse_mojang_version(raw)?
+    assert mv.id == "1.21.4"
+    assert mv.java_major == 21
+    assert mv.main_class == "net.minecraft.client.main.Main"
+    assert mv.libraries.len() == 1
+    assert mv.client_download.is_some()
+    assert mv.asset_index.is_some()
+
+    let win_jvm = resolve_mojang_args(mv.jvm_args, .Windows, .X64)
+    assert win_jvm.len() == 2
+    let lin_jvm = resolve_mojang_args(mv.jvm_args, .Linux, .X64)
+    assert lin_jvm.len() == 1
+
+    let normal_game = resolve_mojang_args(mv.game_args, .Windows, .X64, false, false)
+    assert normal_game.len() == 2
+    let demo_game = resolve_mojang_args(mv.game_args, .Windows, .X64, true, false)
+    assert demo_game.len() == 3
+}
+
+test "parse asset index json" {
+    let raw = "{\"objects\":{\"minecraft/sounds/click.ogg\":{\"hash\":\"a1b2c3d4\",\"size\":4096},\"pack.mcmeta\":{\"hash\":\"deadbeef\",\"size\":128}}}"
+    let objs = parse_asset_index(raw)?
+    assert objs.len() == 2
+    assert objs[0].hash == "a1b2c3d4"
+    assert asset_object_rel_path(objs[0].hash) == "a1/a1b2c3d4"
+    assert asset_object_url(objs[0].hash) == "https://resources.download.minecraft.net/a1/a1b2c3d4"
+}

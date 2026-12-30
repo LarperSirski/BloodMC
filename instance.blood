@@ -1,0 +1,426 @@
+namespace bloodmc
+
+/// Instance group entry matching MultiMC `instgroups.json` (`formatVersion: "1"`).
+@derive(Eq, Show)
+pub struct InstanceGroup {
+    pub name: str,
+    pub hidden: bool,
+    pub instances: Vec<str>,
+}
+
+/// Complete group mapping loaded from `instances/instgroups.json`.
+pub struct GroupList {
+    pub format_version: str,
+    pub groups: Vec<InstanceGroup>,
+}
+
+/// Creates an empty `GroupList`.
+pub fn group_list_new() -> GroupList {
+    GroupList { format_version: "1", groups: Vec.new() }
+}
+
+/// Returns the group name containing `instance_id`, if any.
+pub fn GroupList.group_of(gl: GroupList, instance_id: str) -> Option<str> {
+    for g in gl.groups {
+        for id in g.instances {
+            if (id == instance_id) {
+                return .Some(g.name.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Assigns `instance_id` to `group_name` (removing it from any previous group).
+pub fn GroupList.set_group(mut gl: GroupList, instance_id: str, group_name: str) {
+    // Remove from existing groups.
+    let gi: u64 = 0
+    let gn = gl.groups.len()
+    loop (i: u64 = gi) {
+        if (i >= gn) { break }
+        let kept: Vec<str> = Vec.new()
+        for id in gl.groups[i].instances {
+            if (id != instance_id) {
+                kept.push(id.clone())
+            }
+        }
+        gl.groups[i].instances = move kept
+        continue(i + 1)
+    }
+    if (group_name.is_empty()) {
+        return
+    }
+    // Insert into existing or new group.
+    loop (i: u64 = 0) {
+        if (i >= gl.groups.len()) { break }
+        if (gl.groups[i].name == group_name) {
+            gl.groups[i].instances.push(instance_id.clone())
+            return
+        }
+        continue(i + 1)
+    }
+    gl.groups.push(InstanceGroup {
+        name: group_name.clone(),
+        hidden: false,
+        instances: [instance_id.clone()],
+    })
+}
+
+/// Parses MultiMC `instgroups.json` via zero-DOM `std.json.Cursor`.
+pub fn parse_instgroups(src: str) -> GroupList fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let format_version = root.str_or("formatVersion", "1")?
+    let groups: Vec<InstanceGroup> = Vec.new()
+    if root.opt_field("groups")? is .Some(gobj) {
+        let cur = gobj
+        loop {
+            let .Some(f) = cur.next_field()? else { break }
+            let gname = std.text.from_utf8_slice(f.key_raw) catch { _ => continue }
+            let hidden = f.value.bool_or("hidden", false)?
+            let instances: Vec<str> = Vec.new()
+            if f.value.opt_field("instances")? is .Some(ic) {
+                let icur = ic
+                loop {
+                    let .Some(item) = icur.next_elem()? else { break }
+                    instances.push(item.as_str()?)
+                }
+            }
+            groups.push(InstanceGroup { name: gname, hidden, instances: move instances })
+        }
+    }
+    GroupList { format_version, groups: move groups }
+}
+
+/// Encodes `GroupList` to MultiMC-compatible `instgroups.json`.
+pub fn encode_instgroups(gl: GroupList) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\n    \"formatVersion\": ")
+    push_json_str(mut out, gl.format_version)
+    out.push_str(",\n    \"groups\": {\n")
+    let n = gl.groups.len()
+    let emitted: u64 = 0
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let g = gl.groups[i]
+        if (g.instances.is_empty()) {
+            continue(i + 1)
+        }
+        if (emitted > 0) {
+            out.push_str(",\n")
+        }
+        out.push_str("        ")
+        push_json_str(mut out, g.name)
+        out.push_str(": {\n            \"hidden\": ")
+        out.push_str(if (g.hidden) { "true" } else { "false" })
+        out.push_str(",\n            \"instances\": [")
+        let m = g.instances.len()
+        loop (j: u64 = 0) {
+            if (j >= m) { break }
+            if (j > 0) { out.push_str(", ") }
+            push_json_str(mut out, g.instances[j])
+            continue(j + 1)
+        }
+        out.push_str("]\n        }")
+        emitted += 1
+        continue(i + 1)
+    }
+    out.push_str("\n    }\n}\n")
+    out.to_str() catch { _ => "{}\n" }
+}
+
+/// Summary metadata for a single Minecraft instance directory.
+pub struct InstanceInfo {
+    pub id: str,
+    pub path: str,
+    pub name: str,
+    pub mc_version: str,
+    pub icon_key: str,
+    pub group: str,
+    pub notes: str,
+    pub total_time_played: u64,
+    pub settings: IniFile,
+}
+
+/// Returns the game root directory inside an instance (`minecraft/` or `.minecraft/`).
+pub fn instance_game_root(instance_dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dot_mc = std.path.join(instance_dir, ".minecraft")
+    if (std.sys.Fs.exists(dot_mc)?) {
+        return dot_mc
+    }
+    std.path.join(instance_dir, "minecraft")
+}
+
+/// Loads one instance directory (`instance.cfg` + optional `mmc-pack.json`).
+pub fn load_instance(instance_dir: str, id: str, group: str = "") -> InstanceInfo needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let cfg_path = std.path.join(instance_dir, "instance.cfg")
+    let cfg = if (std.sys.Fs.exists(cfg_path)?) {
+        ini_load(cfg_path)?
+    } else {
+        ini_new()
+    }
+    let name = cfg.get("name", id)
+    let icon_key = cfg.get("iconKey", "default")
+    let notes = cfg.get("notes", "")
+    let total_time = cfg.get_u64("totalTimePlayed", 0)
+    let mc_version = instance_intended_version(cfg)
+
+    let pack_path = std.path.join(instance_dir, "mmc-pack.json")
+    if (std.sys.Fs.exists(pack_path)?) {
+        let pack_text = std.sys.Fs.read_text(pack_path)?
+        if (parse_pack_profile(pack_text) catch { _ => pack_profile_new() }).version_of("net.minecraft") is .Some(v) {
+            if (!v.is_empty()) {
+                mc_version = v
+            }
+        }
+    }
+
+    InstanceInfo {
+        id: id.clone(),
+        path: instance_dir.clone(),
+        name,
+        mc_version,
+        icon_key,
+        group: group.clone(),
+        notes,
+        total_time_played: total_time,
+        settings: move cfg,
+    }
+}
+
+/// Scans an `instances/` directory for MultiMC/BloodMC instances (reads `instgroups.json` if present).
+pub fn scan_instances(instances_dir: str) -> Vec<InstanceInfo> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<InstanceInfo> = Vec.new()
+    if (!std.sys.Fs.exists(instances_dir)?) {
+        return move out
+    }
+    let groups_path = std.path.join(instances_dir, "instgroups.json")
+    let groups = if (std.sys.Fs.exists(groups_path)?) {
+        let text = std.sys.Fs.read_text(groups_path)?
+        parse_instgroups(text) catch { _ => group_list_new() }
+    } else {
+        group_list_new()
+    }
+    for entry in std.sys.Fs.list(instances_dir)? {
+        if (entry.kind != .Dir) {
+            continue
+        }
+        let dir = std.path.join(instances_dir, entry.name)
+        let cfg_path = std.path.join(dir, "instance.cfg")
+        if (!std.sys.Fs.exists(cfg_path)?) {
+            continue
+        }
+        let grp = groups.group_of(entry.name) ?? ""
+        out.push(load_instance(dir, entry.name, grp)?)
+    }
+    move out
+}
+
+/// Creates a new BloodMC/MultiMC-compatible instance directory on disk.
+pub fn create_instance(instances_dir: str, id: str, name: str, mc_version: str, group: str = "") -> InstanceInfo needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let dir = std.path.join(instances_dir, id)
+    let mc_dir = std.path.join(dir, "minecraft")
+    std.sys.Fs.make_dir_all(std.path.join(mc_dir, "mods"))?
+    std.sys.Fs.make_dir_all(std.path.join(mc_dir, "saves"))?
+    std.sys.Fs.make_dir_all(std.path.join(mc_dir, "resourcepacks"))?
+    std.sys.Fs.make_dir_all(std.path.join(mc_dir, "shaderpacks"))?
+
+    let cfg = ini_new()
+    cfg.set("InstanceType", "OneSix")
+    cfg.set("name", name)
+    cfg.set("iconKey", "bloodmc_default")
+    cfg.set("IntendedVersion", mc_version)
+    cfg.set("notes", "Created by BloodMC")
+    ini_save(cfg, std.path.join(dir, "instance.cfg"))?
+
+    let pp = pack_profile_new()
+    pp.components.push(PackComponent {
+        uid: "net.minecraft",
+        version: mc_version.clone(),
+        cached_name: "Minecraft",
+        cached_version: mc_version.clone(),
+        dependency_only: false,
+        important: true,
+        disabled: false,
+    })
+    std.sys.Fs.write_atomic(std.path.join(dir, "mmc-pack.json"), std.bytes.of_str(encode_pack_profile(pp)))?
+
+    if (!group.is_empty()) {
+        let groups_path = std.path.join(instances_dir, "instgroups.json")
+        let gl = if (std.sys.Fs.exists(groups_path)?) {
+            let text = std.sys.Fs.read_text(groups_path)?
+            parse_instgroups(text) catch { _ => group_list_new() }
+        } else {
+            group_list_new()
+        }
+        gl.set_group(id, group)
+        std.sys.Fs.write_atomic(groups_path, std.bytes.of_str(encode_instgroups(gl)))?
+    }
+
+    load_instance(dir, id, group)?
+}
+
+/// Discovered mod file inside an instance's `mods/` folder.
+@derive(Eq, Show)
+pub struct ModEntry {
+    pub file_name: str,
+    pub display_name: str,
+    pub enabled: bool,
+}
+
+/// Lists mods in `<instance>/minecraft/mods` (recognizing MultiMC's `.disabled` suffix).
+pub fn scan_mods(instance_dir: str) -> Vec<ModEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<ModEntry> = Vec.new()
+    let root = instance_game_root(instance_dir)?
+    let mods_dir = std.path.join(root, "mods")
+    if (!std.sys.Fs.exists(mods_dir)?) {
+        return move out
+    }
+    for entry in std.sys.Fs.list(mods_dir)? {
+        if (entry.kind != .File) {
+            continue
+        }
+        let disabled = entry.name.ends_with(".disabled")
+        let display = if (disabled) {
+            entry.name[0..(entry.name.len() - 9)].clone()
+        } else {
+            entry.name.clone()
+        }
+        if (display.ends_with(".jar") || display.ends_with(".zip") || display.ends_with(".litemod")) {
+            out.push(ModEntry {
+                file_name: entry.name.clone(),
+                display_name: display,
+                enabled: !disabled,
+            })
+        }
+    }
+    out.sort_by { a, b => cmp_str(a.display_name, b.display_name) }
+    move out
+}
+
+/// Discovered singleplayer world directory inside `<instance>/minecraft/saves`.
+@derive(Eq, Show)
+pub struct WorldEntry {
+    pub folder_name: str,
+    pub has_level_dat: bool,
+}
+
+/// Lists worlds in `<instance>/minecraft/saves`.
+pub fn scan_worlds(instance_dir: str) -> Vec<WorldEntry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<WorldEntry> = Vec.new()
+    let root = instance_game_root(instance_dir)?
+    let saves_dir = std.path.join(root, "saves")
+    if (!std.sys.Fs.exists(saves_dir)?) {
+        return move out
+    }
+    for entry in std.sys.Fs.list(saves_dir)? {
+        if (entry.kind != .Dir) {
+            continue
+        }
+        let level_dat = std.path.join(std.path.join(saves_dir, entry.name), "level.dat")
+        out.push(WorldEntry {
+            folder_name: entry.name.clone(),
+            has_level_dat: std.sys.Fs.exists(level_dat)?,
+        })
+    }
+    move out
+}
+
+/// Toggles a mod file between enabled (`foo.jar`) and disabled (`foo.jar.disabled`).
+/// Returns `true` if the mod is now enabled, `false` if now disabled.
+pub fn toggle_mod(instance_dir: str, file_name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = instance_game_root(instance_dir)?
+    let mods_dir = std.path.join(root, "mods")
+    let src = std.path.join(mods_dir, file_name)
+    if (file_name.ends_with(".disabled")) {
+        let enabled_name = file_name[0..(file_name.len() - 9)].clone()
+        let dst = std.path.join(mods_dir, enabled_name)
+        std.sys.Fs.rename(src, dst)?
+        true
+    } else {
+        let dst = std.path.join(mods_dir, "$file_name.disabled")
+        std.sys.Fs.rename(src, dst)?
+        false
+    }
+}
+
+/// Renames an instance's display name inside `instance.cfg` without changing its folder ID.
+pub fn rename_instance(instance_dir: str, new_name: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let clean = new_name.trim()
+    if (clean.is_empty()) {
+        return
+    }
+    let cfg_path = std.path.join(instance_dir, "instance.cfg")
+    let cfg = if (std.sys.Fs.exists(cfg_path)?) {
+        ini_load(cfg_path)?
+    } else {
+        ini_new()
+    }
+    cfg.set("name", clean)
+    ini_save(cfg, cfg_path)?
+}
+
+/// Saves instance memory override settings (`MinMemAlloc`, `MaxMemAlloc`, `OverrideMemory=true`).
+pub fn set_instance_memory(instance_dir: str, min_mb: u64, max_mb: u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let cfg_path = std.path.join(instance_dir, "instance.cfg")
+    let cfg = if (std.sys.Fs.exists(cfg_path)?) {
+        ini_load(cfg_path)?
+    } else {
+        ini_new()
+    }
+    cfg.set("OverrideMemory", "true")
+    cfg.set("MinMemAlloc", "$min_mb")
+    cfg.set("MaxMemAlloc", "$max_mb")
+    ini_save(cfg, cfg_path)?
+}
+
+/// Sets or clears the per-instance `JavaPath` override. Empty `java_path` resets to auto-detect.
+pub fn set_instance_java(instance_dir: str, java_path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let cfg_path = std.path.join(instance_dir, "instance.cfg")
+    let cfg = if (std.sys.Fs.exists(cfg_path)?) {
+        ini_load(cfg_path)?
+    } else {
+        ini_new()
+    }
+    let trimmed = java_path.trim()
+    if (trimmed.is_empty()) {
+        cfg.set("OverrideJavaLocation", "false")
+        cfg.set("JavaPath", "java")
+    } else {
+        cfg.set("OverrideJavaLocation", "true")
+        cfg.set("JavaPath", trimmed)
+    }
+    ini_save(cfg, cfg_path)?
+}
+
+test "create, scan, group, mods, and worlds via MemFs" {
+    provide { std.sys.MemFs } {
+        let inst = create_instance("/instances", "crimson-1.21", "Crimson 1.21", "1.21.4", "Speedrun")?
+        assert inst.id == "crimson-1.21"
+        assert inst.name == "Crimson 1.21"
+        assert inst.mc_version == "1.21.4"
+        assert inst.group == "Speedrun"
+
+        std.sys.write_text("/instances/crimson-1.21/minecraft/mods/sodium.jar", "")?
+        std.sys.write_text("/instances/crimson-1.21/minecraft/mods/old.jar.disabled", "")?
+        std.sys.Fs.make_dir_all("/instances/crimson-1.21/minecraft/saves/MyWorld")?
+        std.sys.write_text("/instances/crimson-1.21/minecraft/saves/MyWorld/level.dat", "")?
+
+        let all = scan_instances("/instances")?
+        assert all.len() == 1
+        assert all[0].group == "Speedrun"
+
+        let mods = scan_mods("/instances/crimson-1.21")?
+        assert mods.len() == 2
+        assert mods[0].display_name == "old.jar" && !mods[0].enabled
+        assert mods[1].display_name == "sodium.jar" && mods[1].enabled
+
+        let now_on = toggle_mod("/instances/crimson-1.21", "old.jar.disabled")?
+        assert now_on
+        let now_off = toggle_mod("/instances/crimson-1.21", "sodium.jar")?
+        assert !now_off
+
+        let worlds = scan_worlds("/instances/crimson-1.21")?
+        assert worlds.len() == 1
+        assert worlds[0].folder_name == "MyWorld" && worlds[0].has_level_dat
+    }
+}

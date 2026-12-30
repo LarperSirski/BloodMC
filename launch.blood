@@ -1,0 +1,290 @@
+namespace bloodmc
+
+/// Optional direct-join target matching MultiMC's `QuickPlayTarget`.
+@derive(Eq, Show)
+pub struct QuickPlayTarget {
+    pub server_address: str,
+    pub server_port: u64,
+    pub world_name: str,
+}
+
+/// Complete resolved command line produced before spawning the JVM.
+pub struct LaunchPlan {
+    pub java_path: str,
+    pub cwd: str,
+    pub jvm_args: Vec<str>,
+    pub classpath: str,
+    pub main_class: str,
+    pub game_args: Vec<str>,
+}
+
+/// Substitutes `${key}` tokens in `input` using a key/value map in a single pass.
+pub fn replace_tokens(input: str, tokens: std.Map<str, str>) -> str {
+    let n = input.len()
+    let out = std.bytes.Bytes.with_capacity(n + 32)
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        if (i + 2 < n && input.byte(i) == '$' && input.byte(i + 1) == '{') {
+            let close = input.find_from("}", i + 2) catch {
+                NotFound => {
+                    out.push_byte(input.byte(i))
+                    continue(i + 1)
+                }
+            }
+            let key = input[(i + 2)..close]
+            if tokens.get_cloned(key) is .Some(val) {
+                out.push_str(val)
+            } else {
+                out.push_str(input[i..(close + 1)])
+            }
+            continue(close + 1)
+        }
+        out.push_byte(input.byte(i))
+        continue(i + 1)
+    }
+    out.to_str() catch { _ => input.clone() }
+}
+
+/// Splits space-separated JVM/game arguments while respecting double quotes.
+pub fn split_args_line(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let n = line.len()
+    let buf = std.bytes.Bytes.new()
+    let in_quote = false
+    let has_token = false
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let b = line.byte(i)
+        if (b == '"') {
+            in_quote = !in_quote
+            has_token = true
+        } else if (b == ' ' || b == '\t') {
+            if (in_quote) {
+                buf.push_byte(b)
+            } else if (has_token) {
+                out.push(buf.to_str() catch { _ => "" })
+                buf.clear()
+                has_token = false
+            }
+        } else {
+            buf.push_byte(b)
+            has_token = true
+        }
+        continue(i + 1)
+    }
+    if (has_token) {
+        out.push(buf.to_str() catch { _ => "" })
+    }
+    move out
+}
+
+/// Builds fast G1GC + BloodMC-recommended JVM flags for Minecraft.
+pub fn default_fast_jvm_args(min_mb: u64, max_mb: u64, java_ver: JavaVersion, permgen_mb: u64) -> Vec<str> {
+    let args: Vec<str> = [
+        "-Xms${min_mb}m",
+        "-Xmx${max_mb}m",
+        "-XX:+UseG1GC",
+        "-XX:+ParallelRefProcEnabled",
+        "-XX:MaxGCPauseMillis=200",
+        "-XX:+UnlockExperimentalVMOptions",
+        "-XX:+DisableExplicitGC",
+        "-XX:G1NewSizePercent=30",
+        "-XX:G1MaxNewSizePercent=40",
+        "-XX:G1HeapRegionSize=8M",
+        "-XX:G1ReservePercent=20",
+        "-XX:G1HeapWastePercent=5",
+        "-XX:G1MixedGCCountTarget=4",
+        "-XX:InitiatingHeapOccupancyPercent=15",
+        "-XX:G1MixedGCLiveThresholdPercent=90",
+        "-XX:G1RSetUpdatingPauseTimePercent=5",
+        "-XX:SurvivorRatio=32",
+        "-XX:+PerfDisableSharedMem",
+        "-XX:MaxTenuringThreshold=1",
+    ]
+    if (requires_perm_gen(java_ver)) {
+        args.push("-XX:PermSize=${permgen_mb}m")
+        args.push("-XX:MaxPermSize=${permgen_mb}m")
+    }
+    move args
+}
+
+/// Builds a complete `LaunchPlan` matching MultiMC's `MinecraftInstance::processMinecraftArgs`.
+pub fn build_launch_plan(
+    inst: InstanceInfo,
+    global: IniFile,
+    profile: LaunchProfile,
+    account: Account,
+    game_dir: str,
+    assets_root: str,
+    natives_dir: str,
+    java_ver: JavaVersion,
+    host_os: OpSys,
+    host_arch: Arch,
+    quick_play: Option<QuickPlayTarget> = .None,
+    demo: bool = false,
+) -> LaunchPlan {
+    let java_path = get_overridden(inst.settings, global, "OverrideJavaLocation", "JavaPath", "java")
+    let min_mem = get_overridden_u64(inst.settings, global, "OverrideMemory", "MinMemAlloc", 512)
+    let max_mem = get_overridden_u64(inst.settings, global, "OverrideMemory", "MaxMemAlloc", 4096)
+    let permgen = get_overridden_u64(inst.settings, global, "OverrideMemory", "PermGen", 128)
+    let extra_jvm = get_overridden(inst.settings, global, "OverrideJavaArgs", "JvmArgs", "")
+
+    let files = profile.library_files(host_os, host_arch)
+    let sep = classpath_sep(host_os)
+    let classpath = std.text.join(files.0, sep)
+
+    let tokens: std.Map<str, str> = std.Map.new()
+    tokens.insert("auth_player_name", account.player_name.clone())
+    tokens.insert("auth_session", account.access_token.expose().to_owned())
+    tokens.insert("auth_access_token", account.access_token.expose().to_owned())
+    tokens.insert("auth_uuid", account.uuid.clone())
+    tokens.insert("auth_xuid", "0")
+    tokens.insert("clientid", "0")
+    tokens.insert("user_properties", "{}")
+    tokens.insert("user_type", account.user_type.clone())
+    tokens.insert("profile_name", inst.name.clone())
+    tokens.insert("launcher_name", "BloodMC")
+    tokens.insert("launcher_version", "0.1.0")
+    tokens.insert("version_name", if (!profile.minecraft_version.is_empty()) { profile.minecraft_version.clone() } else { inst.mc_version.clone() })
+    tokens.insert("version_type", if (!profile.minecraft_version_type.is_empty()) { profile.minecraft_version_type.clone() } else { "release" })
+    tokens.insert("game_directory", game_dir.clone())
+    tokens.insert("assets_root", assets_root.clone())
+    tokens.insert("game_assets", assets_root.clone())
+    tokens.insert("assets_index_name", profile.assets_id())
+    tokens.insert("natives_directory", natives_dir.clone())
+    tokens.insert("classpath", classpath.clone())
+    tokens.insert("classpath_separator", sep.clone())
+    tokens.insert("library_directory", "libraries")
+
+    let jvm_args = default_fast_jvm_args(min_mem, max_mem, java_ver, permgen)
+    let has_natives_prop = false
+    for a in profile.jvm_args {
+        let cooked = replace_tokens(a, tokens)
+        if (cooked.starts_with("-Djava.library.path=")) {
+            has_natives_prop = true
+        }
+        // Skip literal `-cp` / `${classpath}` entries from Mojang JVM args because LaunchPlan.argv appends `-cp <classpath>`.
+        if (cooked == "-cp" || a == "$${classpath}") {
+            continue
+        }
+        jvm_args.push(cooked)
+    }
+    if (!has_natives_prop) {
+        jvm_args.push("-Djava.library.path=$natives_dir")
+    }
+    if (!extra_jvm.is_empty()) {
+        for a in split_args_line(extra_jvm) {
+            jvm_args.push(replace_tokens(a, tokens))
+        }
+    }
+
+    let base_pattern = if (!profile.minecraft_arguments.is_empty()) {
+        profile.minecraft_arguments.clone()
+    } else {
+        "--username $${auth_player_name} --version $${version_name} --gameDir $${game_directory} --assetsDir $${assets_root} --assetIndex $${assets_index_name} --uuid $${auth_uuid} --accessToken $${auth_access_token} --userType $${user_type} --versionType $${version_type}"
+    }
+    let game_args: Vec<str> = Vec.new()
+    for part in split_args_line(base_pattern) {
+        game_args.push(replace_tokens(part, tokens))
+    }
+    for tw in profile.tweakers {
+        game_args.push("--tweakClass")
+        game_args.push(tw.clone())
+    }
+    if (demo) {
+        game_args.push("--demo")
+    }
+    if quick_play is .Some(qp) {
+        if (!qp.server_address.is_empty()) {
+            let modern = cmp_version(parse_version(inst.mc_version), parse_version("1.20")) != .Less
+            if (modern) {
+                game_args.push("--quickPlayMultiplayer")
+                game_args.push("${qp.server_address}:${qp.server_port}")
+            } else {
+                game_args.push("--server")
+                game_args.push(qp.server_address.clone())
+                game_args.push("--port")
+                game_args.push("${qp.server_port}")
+            }
+        }
+        if (!qp.world_name.is_empty()) {
+            game_args.push("--quickPlaySingleplayer")
+            game_args.push(qp.world_name.clone())
+        }
+    }
+
+    let main_class = if (!profile.main_class.is_empty()) {
+        profile.main_class.clone()
+    } else {
+        "net.minecraft.client.main.Main"
+    }
+
+    LaunchPlan {
+        java_path,
+        cwd: game_dir.clone(),
+        jvm_args: move jvm_args,
+        classpath,
+        main_class,
+        game_args: move game_args,
+    }
+}
+
+/// Converts a `LaunchPlan` into full argv (excluding program path).
+pub fn LaunchPlan.argv(plan: LaunchPlan) -> Vec<str> {
+    let args: Vec<str> = Vec.new()
+    for a in plan.jvm_args {
+        args.push(a.clone())
+    }
+    args.push("-cp")
+    args.push(plan.classpath.clone())
+    args.push(plan.main_class.clone())
+    for a in plan.game_args {
+        args.push(a.clone())
+    }
+    move args
+}
+
+test "launch plan expands tokens, tweakers, and quickplay" {
+    let inst = InstanceInfo {
+        id: "test",
+        path: "/instances/test",
+        name: "BloodMC Test",
+        mc_version: "1.21.4",
+        icon_key: "bloodmc_default",
+        group: "",
+        notes: "",
+        total_time_played: 0,
+        settings: ini_parse("OverrideMemory=true\nMinMemAlloc=1024\nMaxMemAlloc=6144\n"),
+    }
+    let global = default_global_settings().file
+    let profile = launch_profile_new()
+    profile.minecraft_version = "1.21.4"
+    profile.minecraft_version_type = "release"
+    profile.main_class = "net.fabricmc.loader.impl.launch.knot.KnotClient"
+    profile.tweakers.push("optifine.OptiFineTweaker")
+    profile.apply_library(library_from_name("org.ow2.asm:asm:9.7.1"), .Linux, .X64)
+
+    let qp = QuickPlayTarget { server_address: "play.example.net", server_port: 25565, world_name: "" }
+    let plan = build_launch_plan(
+        inst,
+        global,
+        profile,
+        offline_account("CrimsonPlayer"),
+        "/instances/test/minecraft",
+        "/assets",
+        "/instances/test/natives",
+        parse_java_version("21.0.5"),
+        .Linux,
+        .X64,
+        .Some(qp),
+    )
+
+    assert plan.jvm_args.contains("-Xms1024m")
+    assert plan.jvm_args.contains("-Xmx6144m")
+    assert plan.jvm_args.contains("-XX:+UseG1GC")
+    assert plan.main_class == "net.fabricmc.loader.impl.launch.knot.KnotClient"
+    assert plan.game_args.contains("CrimsonPlayer")
+    assert plan.game_args.contains("--tweakClass")
+    assert plan.game_args.contains("--quickPlayMultiplayer")
+    assert plan.game_args.contains("play.example.net:25565")
+}

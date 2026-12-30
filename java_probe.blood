@@ -1,0 +1,206 @@
+namespace bloodmc
+
+/// Discovered Java installation metadata.
+@derive(Eq, Show)
+pub struct JavaInstall {
+    pub path: str,
+    pub version: JavaVersion,
+    pub arch: str,
+}
+
+/// Extracts the first quoted version string from `java -version` output.
+pub fn parse_java_version_output(output: str) -> JavaVersion {
+    let q1 = output.find("\"") catch {
+        NotFound => return parse_java_version("")
+    }
+    let q2 = output.find_from("\"", q1 + 1) catch {
+        NotFound => return parse_java_version("")
+    }
+    parse_java_version(output[(q1 + 1)..q2].clone())
+}
+
+/// Returns the minimum recommended Java major version for a Minecraft version string.
+pub fn recommended_java_major(mc_version: str) -> u64 {
+    let v = parse_version(mc_version)
+    if (cmp_version(v, parse_version("1.20.5")) != .Less) {
+        21
+    } else if (cmp_version(v, parse_version("1.18")) != .Less) {
+        17
+    } else if (cmp_version(v, parse_version("1.17")) != .Less) {
+        16
+    } else {
+        8
+    }
+}
+
+/// Probes a single `java` binary path via `std.sys.Process.run`.
+pub fn probe_java(path: str) -> Option<JavaInstall> needs { std.sys.Process } {
+    let cmd = std.sys.command(path)
+    cmd.args.push("-version")
+    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let combined = "${out.stderr}\n${out.stdout}"
+    let ver = parse_java_version_output(combined)
+    if (!ver.parseable) {
+        return .None
+    }
+    let arch = if (combined.contains("aarch64") || combined.contains("arm64")) {
+        "arm64"
+    } else if (combined.contains("64-Bit") || combined.contains("amd64") || combined.contains("x86_64")) {
+        "x86_64"
+    } else {
+        "unknown"
+    }
+    .Some(JavaInstall { path: path.clone(), version: ver, arch })
+}
+
+/// Returns the platform Java executable filename (`java.exe` on Windows, `java` on POSIX).
+pub fn java_exe_name() -> str needs { std.sys.Env } {
+    if (std.sys.host_is_windows()) {
+        "java.exe"
+    } else {
+        "java"
+    }
+}
+
+/// Appends Java executable candidates from subdirectories of `root` (e.g. `C:\Program Files\Java\jdk-21\bin\java.exe`).
+fn push_jvm_dir_candidates(mut candidates: Vec<str>, root: str, exe: str) needs { std.sys.Fs } {
+    if (!(std.sys.Fs.exists(root) catch { _ => false })) {
+        return
+    }
+    let entries = std.sys.Fs.list(root) catch { _ => Vec.new() }
+    for e in entries {
+        if (e.kind == .Dir) {
+            let p = std.path.join(std.path.join(std.path.join(root, e.name), "bin"), exe)
+            if (std.sys.Fs.exists(p) catch { _ => false }) {
+                candidates.push(p)
+            }
+        }
+    }
+}
+
+/// Discovers Java runtimes from `JAVA_HOME`, `PATH`, and standard OS JVM folders.
+pub fn discover_javas() -> Vec<JavaInstall> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let exe = java_exe_name()
+    let is_win = std.sys.host_is_windows()
+    let candidates: Vec<str> = Vec.new()
+    if std.sys.Env.var("JAVA_HOME") is .Some(jh) {
+        if (!jh.is_empty()) {
+            let p = std.path.join(std.path.join(jh, "bin"), exe)
+            if (std.sys.Fs.exists(p) catch { _ => false }) {
+                candidates.push(p)
+            }
+        }
+    }
+    candidates.push(exe.clone())
+
+    if (is_win) {
+        let roots: Vec<str> = [
+            "C:/Program Files/Java",
+            "C:/Program Files/Eclipse Adoptium",
+            "C:/Program Files/Microsoft",
+            "C:/Program Files/BellSoft",
+            "C:/Program Files/Zulu",
+            "C:/Program Files/Amazon Corretto",
+        ]
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(la) {
+            if (!la.is_empty()) {
+                roots.push(std.path.join(la, "Programs/Eclipse Adoptium"))
+            }
+        }
+        if std.sys.Env.var("USERPROFILE") is .Some(up) {
+            if (!up.is_empty()) {
+                roots.push(std.path.join(up, ".jdks"))
+            }
+        }
+        for r in roots {
+            push_jvm_dir_candidates(mut candidates, r, exe)
+        }
+    } else {
+        push_jvm_dir_candidates(mut candidates, "/usr/lib/jvm", exe)
+        push_jvm_dir_candidates(mut candidates, "/Library/Java/JavaVirtualMachines", exe)
+    }
+
+    let found: Vec<JavaInstall> = Vec.new()
+    let seen: std.Set<str> = std.Set.new()
+    for c in candidates {
+        if (seen.contains(c)) {
+            continue
+        }
+        seen.insert(c.clone())
+        if probe_java(c) is .Some(ji) {
+            found.push(ji)
+        }
+    }
+    move found
+}
+
+/// Selects the best installed Java runtime for `required_major`.
+/// Prefers exact match, then lowest major >= required_major, then highest available.
+pub fn pick_java(javas: Vec<JavaInstall>, required_major: u64) -> Option<JavaInstall> {
+    if (javas.is_empty()) {
+        return .None
+    }
+    let req = required_major.to_i64()
+    let best_idx: u64 = 0
+    let best_score: i64 = 1000000
+    let n = javas.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let maj = javas[i].version.major
+        let score: i64 = if (maj == req) {
+            0
+        } else if (maj > req) {
+            100 + (maj - req)
+        } else {
+            10000 + (req - maj)
+        }
+        if (score < best_score) {
+            best_score = score
+            best_idx = i
+        }
+        continue(i + 1)
+    }
+    let j = javas[best_idx]
+    .Some(JavaInstall {
+        path: j.path.clone(),
+        version: JavaVersion {
+            raw: j.version.raw.clone(),
+            major: j.version.major,
+            minor: j.version.minor,
+            security: j.version.security,
+            prerelease: j.version.prerelease.clone(),
+            parseable: j.version.parseable,
+        },
+        arch: j.arch.clone(),
+    })
+}
+
+test "parse openjdk and oracle java -version output" {
+    let o1 = "openjdk version \"21.0.5\" 2024-10-15\nOpenJDK Runtime Environment (build 21.0.5+11)\nOpenJDK 64-Bit Server VM"
+    let v1 = parse_java_version_output(o1)
+    assert v1.parseable && v1.major == 21 && v1.minor == 0 && v1.security == 5
+
+    let o2 = "java version \"1.8.0_402\"\nJava(TM) SE Runtime Environment"
+    let v2 = parse_java_version_output(o2)
+    assert v2.parseable && v2.major == 8 && v2.minor == 0 && v2.security == 402
+}
+
+test "recommended java major follows minecraft eras" {
+    assert recommended_java_major("1.12.2") == 8
+    assert recommended_java_major("1.17.1") == 16
+    assert recommended_java_major("1.20.4") == 17
+    assert recommended_java_major("1.21.4") == 21
+}
+
+test "pick_java prefers exact, then lowest higher, then highest lower" {
+    let javas: Vec<JavaInstall> = [
+        JavaInstall { path: "j8", version: parse_java_version("1.8.0_402"), arch: "x86_64" },
+        JavaInstall { path: "j26", version: parse_java_version("26.0.1"), arch: "x86_64" },
+        JavaInstall { path: "j21", version: parse_java_version("21.0.5"), arch: "x86_64" },
+    ]
+    if pick_java(javas, 21) is .Some(j) { assert j.path == "j21" } else { assert false }
+    if pick_java(javas, 17) is .Some(j) { assert j.path == "j21" } else { assert false }
+    if pick_java(javas, 25) is .Some(j) { assert j.path == "j26" } else { assert false }
+    if pick_java(javas, 28) is .Some(j) { assert j.path == "j26" } else { assert false }
+    assert pick_java(Vec.new(), 21).is_none()
+}

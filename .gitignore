@@ -1,0 +1,16 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodmc
+accounts.json
+instances/
+assets/
+libraries/
+meta/
+versions/
+skins/

@@ -1,0 +1,240 @@
+namespace bloodmc
+
+/// RGB color token for the BloodMC red theme (shared by CLI ANSI output and future `pkg/ui`).
+@derive(Copy, Eq, Show)
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// Complete BloodMC crimson/obsidian palette tokens.
+pub struct Palette {
+    pub bg_void: Rgb,
+    pub bg_surface: Rgb,
+    pub bg_elevated: Rgb,
+    pub border: Rgb,
+    pub blood_dark: Rgb,
+    pub crimson: Rgb,
+    pub scarlet: Rgb,
+    pub ember: Rgb,
+    pub rose: Rgb,
+    pub text: Rgb,
+    pub muted: Rgb,
+    pub success: Rgb,
+    pub warn: Rgb,
+    pub danger: Rgb,
+}
+
+/// Returns the default BloodMC dark-crimson palette.
+pub fn palette() -> Palette {
+    Palette {
+        bg_void: Rgb { r: 16, g: 8, b: 10 },
+        bg_surface: Rgb { r: 28, g: 13, b: 17 },
+        bg_elevated: Rgb { r: 44, g: 18, b: 24 },
+        border: Rgb { r: 92, g: 24, b: 36 },
+        blood_dark: Rgb { r: 112, g: 12, b: 24 },
+        crimson: Rgb { r: 196, g: 24, b: 44 },
+        scarlet: Rgb { r: 235, g: 48, b: 68 },
+        ember: Rgb { r: 255, g: 92, b: 78 },
+        rose: Rgb { r: 255, g: 158, b: 166 },
+        text: Rgb { r: 248, g: 238, b: 240 },
+        muted: Rgb { r: 168, g: 128, b: 136 },
+        success: Rgb { r: 96, g: 212, b: 144 },
+        warn: Rgb { r: 255, g: 186, b: 92 },
+        danger: Rgb { r: 255, g: 64, b: 82 },
+    }
+}
+
+/// Formats an `Rgb` color as `#RRGGBB` lowercase hex.
+pub fn rgb_hex(c: Rgb) -> str {
+    let buf: [u8; 3] = [c.r, c.g, c.b]
+    let h = std.enc.hex_str(buf)
+    "#$h"
+}
+
+/// Appends the ANSI escape prefix `ESC[` without writing raw control literals.
+fn push_esc(mut b: std.bytes.Bytes) {
+    b.push_byte(27)
+    b.push_byte(91)
+}
+
+/// Returns the truecolor ANSI foreground sequence for `c`.
+pub fn fg_ansi(c: Rgb) -> str {
+    let b = std.bytes.Bytes.with_capacity(24)
+    push_esc(mut b)
+    b.push_str("38;2;")
+    b.push_u64(c.r.to_u64())
+    b.push_byte(59)
+    b.push_u64(c.g.to_u64())
+    b.push_byte(59)
+    b.push_u64(c.b.to_u64())
+    b.push_byte(109)
+    b.to_str() catch { _ => "" }
+}
+
+/// Returns the truecolor ANSI background sequence for `c`.
+pub fn bg_ansi(c: Rgb) -> str {
+    let b = std.bytes.Bytes.with_capacity(24)
+    push_esc(mut b)
+    b.push_str("48;2;")
+    b.push_u64(c.r.to_u64())
+    b.push_byte(59)
+    b.push_u64(c.g.to_u64())
+    b.push_byte(59)
+    b.push_u64(c.b.to_u64())
+    b.push_byte(109)
+    b.to_str() catch { _ => "" }
+}
+
+/// Returns the ANSI bold sequence.
+pub fn bold_ansi() -> str {
+    let b = std.bytes.Bytes.with_capacity(8)
+    push_esc(mut b)
+    b.push_str("1m")
+    b.to_str() catch { _ => "" }
+}
+
+/// Returns the ANSI reset sequence.
+pub fn reset_ansi() -> str {
+    let b = std.bytes.Bytes.with_capacity(8)
+    push_esc(mut b)
+    b.push_str("0m")
+    b.to_str() catch { _ => "" }
+}
+
+/// Colors `text` with foreground `c` when `use_color` is true.
+pub fn paint(text: str, c: Rgb, use_color: bool) -> str {
+    if (!use_color) {
+        return text.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len() + 32)
+    out.push_str(fg_ansi(c))
+    out.push_str(text)
+    out.push_str(reset_ansi())
+    out.to_str() catch { _ => text.clone() }
+}
+
+/// Colors and bolds `text` with foreground `c` when `use_color` is true.
+pub fn paint_bold(text: str, c: Rgb, use_color: bool) -> str {
+    if (!use_color) {
+        return text.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len() + 36)
+    out.push_str(bold_ansi())
+    out.push_str(fg_ansi(c))
+    out.push_str(text)
+    out.push_str(reset_ansi())
+    out.to_str() catch { _ => text.clone() }
+}
+
+/// Renders the BloodMC crimson banner for CLI output.
+pub fn banner(use_color: bool) -> str {
+    let p = palette()
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str(paint_bold("██████╗ ██╗      ██████╗  ██████╗ ██████╗ ███╗   ███╗ ██████╗", p.scarlet, use_color))
+    out.push_byte('\n')
+    out.push_str(paint_bold("██╔══██╗██║     ██╔═══██╗██╔═══██╗██╔══██╗████╗ ████║██╔════╝", p.crimson, use_color))
+    out.push_byte('\n')
+    out.push_str(paint_bold("██████╔╝██║     ██║   ██║██║   ██║██║  ██║██╔████╔██║██║     ", p.crimson, use_color))
+    out.push_byte('\n')
+    out.push_str(paint_bold("██╔══██╗██║     ██║   ██║██║   ██║██║  ██║██║╚██╔╝██║██║     ", p.blood_dark, use_color))
+    out.push_byte('\n')
+    out.push_str(paint_bold("██████╔╝███████╗╚██████╔╝╚██████╔╝██████╔╝██║ ╚═╝ ██║╚██████╗", p.blood_dark, use_color))
+    out.push_byte('\n')
+    out.push_str(paint_bold("╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ ╚═╝     ╚═╝ ╚═════╝", p.border, use_color))
+    out.push_byte('\n')
+    out.push_str(paint("  fast Minecraft launcher core in Blood  ", p.rose, use_color))
+    out.push_str(paint("•", p.scarlet, use_color))
+    out.push_str(paint("  v0.1.0\n", p.muted, use_color))
+    out.to_str() catch { _ => "BloodMC v0.1.0\n" }
+}
+
+/// Renders a crisp section heading in BloodMC scarlet.
+pub fn heading(title: str, use_color: bool) -> str {
+    let p = palette()
+    let bar = paint_bold("▍", p.scarlet, use_color)
+    let text = paint_bold(title, p.rose, use_color)
+    "$bar $text"
+}
+
+/// Formats a key/value line using the BloodMC palette.
+pub fn kv(key: str, value: str, use_color: bool) -> str {
+    let p = palette()
+    let k = paint(key, p.muted, use_color)
+    let v = paint(value, p.text, use_color)
+    "  $k: $v"
+}
+
+/// Checks whether ANSI color should be enabled (`NO_COLOR` disables it).
+pub fn color_enabled() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("NO_COLOR") is .Some(v) {
+        if (!v.is_empty()) {
+            return false
+        }
+    }
+    if std.sys.Env.var("TERM") is .Some(term) {
+        if (term == "dumb") {
+            return false
+        }
+    }
+    true
+}
+
+/// Renders the full BloodMC palette token sheet (also handy as a UI design reference).
+pub fn render_palette(use_color: bool) -> str {
+    let p = palette()
+    let out = std.bytes.Bytes.with_capacity(1024)
+    out.push_str(heading("BloodMC Theme Palette", use_color))
+    out.push_byte('\n')
+    let entries: [(str, Rgb); 14] = [
+        ("bg_void", p.bg_void),
+        ("bg_surface", p.bg_surface),
+        ("bg_elevated", p.bg_elevated),
+        ("border", p.border),
+        ("blood_dark", p.blood_dark),
+        ("crimson", p.crimson),
+        ("scarlet", p.scarlet),
+        ("ember", p.ember),
+        ("rose", p.rose),
+        ("text", p.text),
+        ("muted", p.muted),
+        ("success", p.success),
+        ("warn", p.warn),
+        ("danger", p.danger),
+    ]
+    for e in entries {
+        let swatch = if (use_color) {
+            let s = std.bytes.Bytes.with_capacity(32)
+            s.push_str(bg_ansi(e.1))
+            s.push_str("    ")
+            s.push_str(reset_ansi())
+            s.to_str() catch { _ => "    " }
+        } else {
+            "[##]"
+        }
+        let hex = rgb_hex(e.1)
+        out.push_str("  $swatch  ")
+        out.push_str(paint(e.0, p.text, use_color))
+        out.push_str("  ")
+        out.push_str(paint(hex, p.muted, use_color))
+        out.push_byte('\n')
+    }
+    out.to_str() catch { _ => "" }
+}
+
+test "rgb hex formatting" {
+    let p = palette()
+    assert rgb_hex(p.crimson) == "#c4182c"
+    assert rgb_hex(p.scarlet) == "#eb3044"
+    assert rgb_hex(p.bg_void) == "#10080a"
+}
+
+test "paint respects color flag" {
+    let p = palette()
+    assert paint("BloodMC", p.crimson, false) == "BloodMC"
+    let colored = paint("BloodMC", p.crimson, true)
+    assert colored.len() > "BloodMC".len()
+    assert colored.contains("38;2;196;24;44m")
+    assert colored.contains("BloodMC")
+}

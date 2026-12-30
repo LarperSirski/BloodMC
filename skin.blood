@@ -1,0 +1,132 @@
+namespace bloodmc
+
+/// Minecraft player skin arm model.
+@derive(Copy, Eq, Show)
+pub enum SkinModel {
+    Classic,
+    Slim,
+}
+
+pub fn skin_model_to_str(m: SkinModel) -> str {
+    match m {
+        .Classic => "classic",
+        .Slim => "slim",
+    }
+}
+
+pub fn skin_model_from_str(s: str) -> SkinModel {
+    match std.text.ascii_lower_str(s.trim()) {
+        "slim" | "alex" | "2" => .Slim,
+        _ => .Classic,
+    }
+}
+
+/// Checks whether `bytes` starts with the standard 8-byte PNG file signature.
+pub fn is_png_bytes(bytes: [u8]) -> bool {
+    if (bytes.len() < 8) {
+        return false
+    }
+    bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71 && bytes[4] == 13 && bytes[5] == 10 && bytes[6] == 26 && bytes[7] == 10
+}
+
+/// Returns the public skin download URL for a Minecraft username (Minotar).
+pub fn skin_url_for_username(username: str) -> str {
+    "https://minotar.net/skin/${url_encode(username.trim())}"
+}
+
+/// Returns the local skin PNG path for `player_name`.
+pub fn skin_png_path(paths: LauncherPaths, player_name: str) -> str {
+    std.path.join(std.path.join(paths.root, "skins"), "${player_name.trim()}.png")
+}
+
+/// Returns the skin metadata INI path (`skins/skin.cfg`).
+pub fn skin_cfg_path(paths: LauncherPaths) -> str {
+    std.path.join(std.path.join(paths.root, "skins"), "skin.cfg")
+}
+
+/// Saves skin metadata (`model`, `source`, `path`) to `skins/skin.cfg`.
+pub fn save_skin_meta(paths: LauncherPaths, player_name: str, model: SkinModel, source: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let skins_dir = std.path.join(paths.root, "skins")
+    std.sys.Fs.make_dir_all(skins_dir)?
+    let cfg = ini_new()
+    cfg.set("player", player_name.trim())
+    cfg.set("model", skin_model_to_str(model))
+    cfg.set("source", source)
+    cfg.set("file", skin_png_path(paths, player_name))
+    ini_save(cfg, skin_cfg_path(paths))?
+}
+
+/// Loads the currently configured skin model label (e.g. `"classic"` / `"slim"` / `"none"`).
+pub fn load_skin_summary(paths: LauncherPaths) -> str needs { std.sys.Fs } {
+    let cfg_p = skin_cfg_path(paths)
+    if (!(std.sys.Fs.exists(cfg_p) catch { _ => false })) {
+        return "none"
+    }
+    let cfg = ini_load(cfg_p) catch { _ => return "none" }
+    let m = cfg.get("model", "classic")
+    let src = cfg.get("source", "local")
+    "$m ($src)"
+}
+
+/// Copies a local PNG skin file into `skins/<player_name>.png` after verifying PNG header bytes.
+pub fn install_skin_from_file(
+    paths: LauncherPaths,
+    player_name: str,
+    src_path: str,
+    model: SkinModel,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let clean_path = src_path.trim().replace("\"", "")
+    if (!(std.sys.Fs.exists(clean_path)?)) {
+        fail io_err("Skin file not found: $clean_path")
+    }
+    let data = std.sys.Fs.read(clean_path)?
+    if (!is_png_bytes(data)) {
+        fail io_err("Selected file is not a valid PNG image")
+    }
+    let dest = skin_png_path(paths, player_name)
+    let skins_dir = std.path.join(paths.root, "skins")
+    std.sys.Fs.make_dir_all(skins_dir)?
+    std.sys.Fs.write_atomic(dest, data)?
+    save_skin_meta(paths, player_name, model, "file")?
+    move dest
+}
+
+/// Downloads a player's skin PNG from Minotar and saves it to `skins/<player_name>.png`.
+pub fn install_skin_from_username(
+    paths: LauncherPaths,
+    local_player: str,
+    target_username: str,
+    model: SkinModel,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let uname = target_username.trim()
+    if (uname.is_empty()) {
+        fail io_err("Username cannot be empty")
+    }
+    let dest = skin_png_path(paths, local_player)
+    let url = skin_url_for_username(uname)
+    let _ = download_file_verified(url, dest, "", -1, true, true)?
+    let data = std.sys.Fs.read(dest)?
+    if (!is_png_bytes(data)) {
+        std.sys.Fs.remove(dest) catch { _ => () }
+        fail io_err("Downloaded skin was not a valid PNG")
+    }
+    save_skin_meta(paths, local_player, model, "username:$uname")?
+    move dest
+}
+
+test "is_png_bytes validates PNG signature" {
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10, 0]
+    let not_png: Vec<u8> = [65, 66, 67, 68, 69, 70, 71, 72]
+    assert is_png_bytes(png)
+    assert !is_png_bytes(not_png)
+    assert !is_png_bytes([137, 80])
+}
+
+test "skin model parsing and url" {
+    assert skin_model_from_str("slim") == .Slim
+    assert skin_model_from_str("Alex") == .Slim
+    assert skin_model_from_str("2") == .Slim
+    assert skin_model_from_str("classic") == .Classic
+    assert skin_model_to_str(.Slim) == "slim"
+    assert skin_url_for_username("Steve") == "https://minotar.net/skin/Steve"
+}

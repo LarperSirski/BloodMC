@@ -1,0 +1,244 @@
+namespace bloodmc
+
+/// Zero-regex Maven/Gradle coordinate parser matching MultiMC's `GradleSpecifier`.
+/// Format: `groupId:artifactId:version[:classifier][@extension]`
+@derive(Eq, Show)
+pub struct GradleSpecifier {
+    pub valid: bool,
+    pub invalid_value: str,
+    pub group_id: str,
+    pub artifact_id: str,
+    pub version: str,
+    pub classifier: str,
+    pub extension: str,
+    pub extension_explicit: bool,
+}
+
+fn is_spec_delim(b: u8) -> bool {
+    b == ':' || b == '@'
+}
+
+/// Parses a Maven/Gradle coordinate string in a single zero-regex pass.
+pub fn parse_gradle(value: str) -> GradleSpecifier {
+    let n = value.len()
+    if (n == 0) {
+        return GradleSpecifier {
+            valid: false, invalid_value: "", group_id: "", artifact_id: "",
+            version: "", classifier: "", extension: "jar", extension_explicit: false,
+        }
+    }
+
+    // 1. groupId
+    let g_end = loop (i: u64 = 0) {
+        if (i < n && !is_spec_delim(value.byte(i))) { continue(i + 1) } else { i }
+    }
+    if (g_end == 0 || g_end >= n || value.byte(g_end) != ':') {
+        return GradleSpecifier {
+            valid: false, invalid_value: value.clone(), group_id: "", artifact_id: "",
+            version: "", classifier: "", extension: "jar", extension_explicit: false,
+        }
+    }
+
+    // 2. artifactId
+    let a_start = g_end + 1
+    let a_end = loop (i: u64 = a_start) {
+        if (i < n && !is_spec_delim(value.byte(i))) { continue(i + 1) } else { i }
+    }
+    if (a_end == a_start || a_end >= n || value.byte(a_end) != ':') {
+        return GradleSpecifier {
+            valid: false, invalid_value: value.clone(), group_id: "", artifact_id: "",
+            version: "", classifier: "", extension: "jar", extension_explicit: false,
+        }
+    }
+
+    // 3. version
+    let v_start = a_end + 1
+    let v_end = loop (i: u64 = v_start) {
+        if (i < n && !is_spec_delim(value.byte(i))) { continue(i + 1) } else { i }
+    }
+    if (v_end == v_start) {
+        return GradleSpecifier {
+            valid: false, invalid_value: value.clone(), group_id: "", artifact_id: "",
+            version: "", classifier: "", extension: "jar", extension_explicit: false,
+        }
+    }
+
+    // 4. optional :classifier
+    let classifier = ""
+    let pos = v_end
+    if (pos < n && value.byte(pos) == ':') {
+        let c_start = pos + 1
+        let c_end = loop (i: u64 = c_start) {
+            if (i < n && !is_spec_delim(value.byte(i))) { continue(i + 1) } else { i }
+        }
+        if (c_end == c_start) {
+            return GradleSpecifier {
+                valid: false, invalid_value: value.clone(), group_id: "", artifact_id: "",
+                version: "", classifier: "", extension: "jar", extension_explicit: false,
+            }
+        }
+        classifier = value[c_start..c_end].clone()
+        pos = c_end
+    }
+
+    // 5. optional @extension
+    let extension = "jar"
+    let ext_explicit = false
+    if (pos < n && value.byte(pos) == '@') {
+        let e_start = pos + 1
+        let e_end = loop (i: u64 = e_start) {
+            if (i < n && !is_spec_delim(value.byte(i))) { continue(i + 1) } else { i }
+        }
+        if (e_end == e_start) {
+            return GradleSpecifier {
+                valid: false, invalid_value: value.clone(), group_id: "", artifact_id: "",
+                version: "", classifier: "", extension: "jar", extension_explicit: false,
+            }
+        }
+        extension = value[e_start..e_end].clone()
+        ext_explicit = true
+        pos = e_end
+    }
+
+    // Must consume the entire input
+    if (pos != n) {
+        return GradleSpecifier {
+            valid: false, invalid_value: value.clone(), group_id: "", artifact_id: "",
+            version: "", classifier: "", extension: "jar", extension_explicit: false,
+        }
+    }
+
+    GradleSpecifier {
+        valid: true,
+        invalid_value: "",
+        group_id: value[0..g_end].clone(),
+        artifact_id: value[a_start..a_end].clone(),
+        version: value[v_start..v_end].clone(),
+        classifier,
+        extension,
+        extension_explicit: ext_explicit,
+    }
+}
+
+/// Serializes back to canonical Maven coordinate notation.
+pub fn GradleSpecifier.serialize(g: GradleSpecifier) -> str {
+    if (!g.valid) {
+        return g.invalid_value.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_str(g.group_id)
+    out.push_byte(':')
+    out.push_str(g.artifact_id)
+    out.push_byte(':')
+    out.push_str(g.version)
+    if (!g.classifier.is_empty()) {
+        out.push_byte(':')
+        out.push_str(g.classifier)
+    }
+    if (g.extension_explicit) {
+        out.push_byte('@')
+        out.push_str(g.extension)
+    }
+    out.to_str() catch { _ => "" }
+}
+
+/// Returns `<artifact>-<version>[-<classifier>].<ext>`.
+pub fn GradleSpecifier.file_name(g: GradleSpecifier) -> str {
+    if (!g.valid) {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_str(g.artifact_id)
+    out.push_byte('-')
+    out.push_str(g.version)
+    if (!g.classifier.is_empty()) {
+        out.push_byte('-')
+        out.push_str(g.classifier)
+    }
+    out.push_byte('.')
+    out.push_str(g.extension)
+    out.to_str() catch { _ => "" }
+}
+
+/// Converts Maven coordinate to relative repository path (`group/id/artifact/version/file`).
+pub fn GradleSpecifier.to_path(g: GradleSpecifier, filename_override: str = "") -> str {
+    if (!g.valid) {
+        return ""
+    }
+    let fname = if (filename_override.is_empty()) { g.file_name() } else { filename_override.clone() }
+    let out = std.bytes.Bytes.with_capacity(g.group_id.len() + g.artifact_id.len() + g.version.len() + fname.len() + 8)
+    let gn = g.group_id.len()
+    loop (i: u64 = 0) {
+        if (i >= gn) { break }
+        let b = g.group_id.byte(i)
+        out.push_byte(if (b == '.') { '/' } else { b })
+        continue(i + 1)
+    }
+    out.push_byte('/')
+    out.push_str(g.artifact_id)
+    out.push_byte('/')
+    out.push_str(g.version)
+    out.push_byte('/')
+    out.push_str(fname)
+    out.to_str() catch { _ => "" }
+}
+
+/// Returns `groupId:artifactId`.
+pub fn GradleSpecifier.artifact_prefix(g: GradleSpecifier) -> str {
+    "${g.group_id}:${g.artifact_id}"
+}
+
+/// Returns a copy with `classifier` replaced.
+pub fn GradleSpecifier.with_classifier(g: GradleSpecifier, classifier: str) -> GradleSpecifier {
+    GradleSpecifier {
+        valid: g.valid,
+        invalid_value: g.invalid_value.clone(),
+        group_id: g.group_id.clone(),
+        artifact_id: g.artifact_id.clone(),
+        version: g.version.clone(),
+        classifier: classifier.clone(),
+        extension: g.extension.clone(),
+        extension_explicit: g.extension_explicit,
+    }
+}
+
+/// Matches groupId, artifactId, and classifier (ignoring version), matching MultiMC dedup.
+pub fn GradleSpecifier.match_name(g: GradleSpecifier, other: GradleSpecifier) -> bool {
+    g.artifact_id == other.artifact_id && g.group_id == other.group_id && g.classifier == other.classifier
+}
+
+// Ported from MultiMC/Launcher launcher/minecraft/GradleSpecifier_test.cpp
+test "gradle positive upstream suite" {
+    let cases = [
+        "org.gradle.test.classifiers:service:1.0",
+        "org.gradle.test.classifiers:service:1.0:jdk15",
+        "org.gradle.test.classifiers:service:1.0@jar",
+        "org.gradle.test.classifiers:service:1.0:jdk15@jar",
+        "org.gradle.test.classifiers:service:1.0:jdk15@jar.pack.xz",
+    ]
+    for c in cases {
+        let g = parse_gradle(c)
+        assert g.valid
+        assert g.serialize() == c
+    }
+}
+
+test "gradle path upstream suite" {
+    assert parse_gradle("group.id:artifact:1.0").to_path() == "group/id/artifact/1.0/artifact-1.0.jar"
+    assert parse_gradle("id.software:doom:1.666:demons@wad").to_path() == "id/software/doom/1.666/doom-1.666-demons.wad"
+}
+
+test "gradle negative upstream suite" {
+    let bad = [
+        "org:gradle.test:class:::ifiers:service:1.0::",
+        "I like turtles",
+        "",
+        "herp.derp:artifact",
+    ]
+    for c in bad {
+        let g = parse_gradle(c)
+        assert !g.valid
+        assert g.serialize() == c
+        assert g.to_path() == ""
+    }
+}

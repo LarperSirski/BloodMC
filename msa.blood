@@ -1,0 +1,412 @@
+namespace bloodmc
+
+/// Microsoft OAuth 2.0 device code endpoint (consumer Microsoft accounts).
+pub const MSA_DEVICE_CODE_URL: str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode"
+
+/// Microsoft OAuth 2.0 token endpoint.
+pub const MSA_TOKEN_URL: str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
+
+/// Xbox Live user authenticate endpoint.
+pub const XBL_AUTH_URL: str = "https://user.auth.xboxlive.com/user/authenticate"
+
+/// Xbox Live XSTS authorization endpoint.
+pub const XSTS_AUTH_URL: str = "https://xsts.auth.xboxlive.com/xsts/authorize"
+
+/// Minecraft Services login-with-Xbox endpoint.
+pub const MC_LOGIN_URL: str = "https://api.minecraftservices.com/authentication/login_with_xbox"
+
+/// Minecraft Services profile endpoint.
+pub const MC_PROFILE_URL: str = "https://api.minecraftservices.com/minecraft/profile"
+
+/// Required OAuth scope for Minecraft Java Edition login.
+pub const MSA_SCOPE: str = "XboxLive.signin offline_access"
+
+/// Parsed device-code response from Microsoft Entra ID.
+@derive(Eq, Show)
+pub struct DeviceCodeResponse {
+    pub device_code: str,
+    pub user_code: str,
+    pub verification_uri: str,
+    pub expires_in: u64,
+    pub interval: u64,
+    pub message: str,
+}
+
+/// Parses Microsoft's OAuth device code response JSON.
+pub fn parse_device_code(src: str) -> DeviceCodeResponse fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    DeviceCodeResponse {
+        device_code: root.str_or("device_code", "")?,
+        user_code: root.str_or("user_code", "")?,
+        verification_uri: root.str_or("verification_uri", "https://www.microsoft.com/link")?,
+        expires_in: root.u64_or("expires_in", 900)?,
+        interval: root.u64_or("interval", 5)?,
+        message: root.str_or("message", "")?,
+    }
+}
+
+/// Parsed OAuth token response (or error status while polling).
+pub struct MsTokenResponse {
+    pub access_token: std.Redacted<str>,
+    pub refresh_token: std.Redacted<str>,
+    pub error: str,
+    pub error_description: str,
+}
+
+/// Parses Microsoft's OAuth token endpoint JSON.
+pub fn parse_ms_token(src: str) -> MsTokenResponse fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    MsTokenResponse {
+        access_token: std.Redacted.new(root.str_or("access_token", "")?),
+        refresh_token: std.Redacted.new(root.str_or("refresh_token", "")?),
+        error: root.str_or("error", "")?,
+        error_description: root.str_or("error_description", "")?,
+    }
+}
+
+/// Parsed Xbox Live / XSTS token + user hash response.
+pub struct XblAuthResponse {
+    pub token: std.Redacted<str>,
+    pub uhs: str,
+    pub xerr: u64,
+}
+
+/// Parses Xbox Live `user/authenticate` or XSTS `xsts/authorize` JSON.
+pub fn parse_xbl_response(src: str) -> XblAuthResponse fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let token = root.str_or("Token", "")?
+    let xerr = root.u64_or("XErr", 0)?
+    let uhs = ""
+    if root.opt_field("DisplayClaims")? is .Some(dc) {
+        if dc.opt_field("xui")? is .Some(xui) {
+            let cur = xui
+            if cur.next_elem()? is .Some(first) {
+                uhs = first.str_or("uhs", "")?
+            }
+        }
+    }
+    XblAuthResponse {
+        token: std.Redacted.new(token),
+        uhs,
+        xerr,
+    }
+}
+
+/// Translates known Xbox XSTS `XErr` codes into readable messages.
+pub fn xsts_error_message(xerr: u64) -> str {
+    match xerr {
+        2148916233 => "This Microsoft account does not have an Xbox profile yet. Sign in at xbox.com once and retry.",
+        2148916235 => "Xbox Live is not available in this country/region.",
+        2148916236 | 2148916237 => "This account requires adult verification on Xbox.",
+        2148916238 => "This is a child account and must be added to a Microsoft family group.",
+        _ => "Xbox XSTS authorization failed (XErr $xerr).",
+    }
+}
+
+/// Parsed Minecraft profile (`name` and `id`/UUID).
+@derive(Eq, Show)
+pub struct McProfile {
+    pub name: str,
+    pub id: str,
+}
+
+/// Parses `/minecraft/profile` JSON.
+pub fn parse_mc_profile(src: str) -> McProfile fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    McProfile {
+        name: root.str_or("name", "")?,
+        id: root.str_or("id", "")?,
+    }
+}
+
+/// Parses `/authentication/login_with_xbox` JSON and returns the redacted Minecraft access token.
+pub fn parse_mc_login_token(src: str) -> std.Redacted<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    std.Redacted.new(root.str_or("access_token", "")?)
+}
+
+/// Builds the JSON request body for Xbox Live `user/authenticate`.
+pub fn build_xbl_request(ms_access_token: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"Properties\":{\"AuthMethod\":\"RPS\",\"SiteName\":\"user.auth.xboxlive.com\",\"RpsTicket\":\"d=")
+    // Escape token safely inside JSON string without wrapping extra quotes.
+    let n = ms_access_token.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let b = ms_access_token.byte(i)
+        if (b == '"' || b == '\\') {
+            out.push_byte('\\')
+        }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    out.push_str("\"},\"RelyingParty\":\"http://auth.xboxlive.com\",\"TokenType\":\"JWT\"}")
+    out.to_str() catch { _ => "{}" }
+}
+
+/// Builds the JSON request body for XSTS `xsts/authorize`.
+pub fn build_xsts_request(xbl_token: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\"Properties\":{\"SandboxId\":\"RETAIL\",\"UserTokens\":[")
+    push_json_str(mut out, xbl_token)
+    out.push_str("]},\"RelyingParty\":\"rp://api.minecraftservices.com/\",\"TokenType\":\"JWT\"}")
+    out.to_str() catch { _ => "{}" }
+}
+
+/// Builds the JSON request body for Minecraft `login_with_xbox`.
+pub fn build_mc_login_request(uhs: str, xsts_token: str) -> str {
+    let identity = "XBL3.0 x=$uhs;$xsts_token"
+    let out = std.bytes.Bytes.with_capacity(identity.len() + 32)
+    out.push_str("{\"identityToken\":")
+    push_json_str(mut out, identity)
+    out.push_byte('}')
+    out.to_str() catch { _ => "{}" }
+}
+
+/// Minimal `application/x-www-form-urlencoded` encoder for OAuth form fields.
+pub fn url_encode(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let b = s.byte(i)
+        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if (safe) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b.to_u64() >> 4) & 15))
+            out.push_byte(hex.byte(b.to_u64() & 15))
+        }
+        continue(i + 1)
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+fn sleep_seconds(secs: u64) needs { std.sys.Env, std.sys.Process } {
+    let s = if (secs == 0) { 1 } else { secs }
+    if (std.sys.host_is_windows()) {
+        let cmd = std.sys.command("ping.exe")
+        cmd.args.push("-n")
+        cmd.args.push("${s + 1}")
+        cmd.args.push("127.0.0.1")
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        let _ = std.sys.Process.run_status(cmd) catch { _ => return }
+    } else {
+        let cmd = std.sys.command("sleep")
+        cmd.args.push("$s")
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        let _ = std.sys.Process.run_status(cmd) catch { _ => return }
+    }
+}
+
+/// Sends an HTTPS POST with body read from a short-lived temp file (never exposes tokens in argv).
+fn msa_post_body(url: str, content_type: str, body: str, temp_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(temp_dir)?
+    let tmp = std.path.join(temp_dir, ".msa_req.tmp")
+    std.sys.Fs.write_atomic(tmp, std.bytes.of_str(body))?
+    let cmd = std.sys.command(curl_exe_name())
+    cmd.args.push("--silent")
+    cmd.args.push("--show-error")
+    cmd.args.push("--location")
+    cmd.args.push("--connect-timeout")
+    cmd.args.push("15")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Type: $content_type")
+    cmd.args.push("--data-binary")
+    cmd.args.push("@$tmp")
+    cmd.args.push(url.clone())
+    let res = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.remove(tmp) catch { _ => () }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    std.sys.Fs.remove(tmp) catch { _ => () }
+    res.stdout
+}
+
+/// Sends an HTTPS GET with `Authorization: Bearer <token>` passed via a short-lived temp header file.
+fn msa_get_bearer(url: str, token: str, temp_dir: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(temp_dir)?
+    let hdr = std.path.join(temp_dir, ".msa_hdr.tmp")
+    std.sys.Fs.write_atomic(hdr, std.bytes.of_str("Authorization: Bearer $token\n"))?
+    let cmd = std.sys.command(curl_exe_name())
+    cmd.args.push("--silent")
+    cmd.args.push("--show-error")
+    cmd.args.push("--location")
+    cmd.args.push("--connect-timeout")
+    cmd.args.push("15")
+    cmd.args.push("-H")
+    cmd.args.push("@$hdr")
+    cmd.args.push(url.clone())
+    let res = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.remove(hdr) catch { _ => () }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    std.sys.Fs.remove(hdr) catch { _ => () }
+    res.stdout
+}
+
+/// Exchanges a Microsoft OAuth access token for a Minecraft `Account` (XBL -> XSTS -> MC Services -> profile).
+fn msa_exchange_to_mc(
+    client_id: str,
+    ms_access_token: str,
+    ms_refresh_token: str,
+    temp_dir: str,
+) -> Account needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let xbl_raw = msa_post_body(XBL_AUTH_URL, "application/json", build_xbl_request(ms_access_token), temp_dir)?
+    let xbl = parse_xbl_response(xbl_raw)?
+    if (xbl.token.expose().is_empty() || xbl.uhs.is_empty()) {
+        fail io_err("Xbox Live authentication failed (missing token or user hash)")
+    }
+
+    let xsts_raw = msa_post_body(XSTS_AUTH_URL, "application/json", build_xsts_request(xbl.token.expose()), temp_dir)?
+    let xsts = parse_xbl_response(xsts_raw)?
+    if (xsts.xerr != 0) {
+        fail io_err(xsts_error_message(xsts.xerr))
+    }
+    if (xsts.token.expose().is_empty()) {
+        fail io_err("XSTS authorization failed (missing token)")
+    }
+
+    let mc_raw = msa_post_body(MC_LOGIN_URL, "application/json", build_mc_login_request(xbl.uhs, xsts.token.expose()), temp_dir)?
+    let mc_token = parse_mc_login_token(mc_raw)?
+    if (mc_token.expose().is_empty()) {
+        fail io_err("Minecraft Services login failed (missing access token)")
+    }
+
+    let prof_raw = msa_get_bearer(MC_PROFILE_URL, mc_token.expose(), temp_dir)?
+    let prof = parse_mc_profile(prof_raw)?
+    if (prof.name.is_empty() || prof.id.is_empty()) {
+        fail io_err("No Minecraft Java Edition profile found for this Microsoft account")
+    }
+
+    Account {
+        account_type: "MSA",
+        player_name: prof.name,
+        uuid: prof.id,
+        active: true,
+        access_token: move mc_token,
+        refresh_token: std.Redacted.new(ms_refresh_token.clone()),
+        client_id: client_id.clone(),
+        user_type: "msa",
+    }
+}
+
+/// Performs full interactive Microsoft OAuth 2.0 Device Code login for Minecraft Java Edition.
+/// Requires the user's own Azure/Entra application `client_id`.
+pub fn msa_login_device_code(
+    client_id: str,
+    temp_dir: str,
+    use_color: bool,
+) -> Account needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let cid = client_id.trim()
+    if (cid.is_empty()) {
+        fail io_err("Missing Microsoft OAuth client_id (pass it explicitly or set BLOODMC_MSA_CLIENT_ID)")
+    }
+    let p = palette()
+    let dc_body = "client_id=${url_encode(cid)}&scope=${url_encode(MSA_SCOPE)}"
+    let dc_raw = msa_post_body(MSA_DEVICE_CODE_URL, "application/x-www-form-urlencoded", dc_body, temp_dir)?
+    let dc = parse_device_code(dc_raw)?
+    if (dc.device_code.is_empty() || dc.user_code.is_empty()) {
+        fail io_err("Failed to start Microsoft device-code flow (check your Azure client_id)")
+    }
+
+    println_out(heading("Microsoft Sign-In", use_color))?
+    println_out("  1. Open: ${paint_bold(dc.verification_uri, p.ember, use_color)}")?
+    println_out("  2. Enter code: ${paint_bold(dc.user_code, p.scarlet, use_color)}")?
+    println_out("  Waiting for browser authorization...")?
+
+    let poll_interval = if (dc.interval == 0) { 5 } else { dc.interval }
+    let max_polls = if (dc.expires_in > 0) { (dc.expires_in / poll_interval) + 1 } else { 180 }
+    let poll_body = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&client_id=${url_encode(cid)}&device_code=${url_encode(dc.device_code)}"
+
+    loop (attempt: u64 = 0) {
+        if (attempt >= max_polls) {
+            fail io_err("Microsoft device code expired before authorization completed")
+        }
+        sleep_seconds(poll_interval)
+        let tok_raw = msa_post_body(MSA_TOKEN_URL, "application/x-www-form-urlencoded", poll_body, temp_dir)?
+        let tok = parse_ms_token(tok_raw)?
+        if (!tok.access_token.expose().is_empty()) {
+            println_out("  Exchanging token with Xbox Live and Minecraft Services...")?
+            let at = tok.access_token.expose().to_owned()
+            let rt = tok.refresh_token.expose().to_owned()
+            return msa_exchange_to_mc(cid, at, rt, temp_dir)?
+        }
+        if (tok.error == "authorization_pending") {
+            continue(attempt + 1)
+        } else if (tok.error == "slow_down") {
+            poll_interval += 5
+            continue(attempt + 1)
+        } else if (tok.error == "authorization_declined") {
+            fail io_err("Microsoft sign-in was declined")
+        } else if (tok.error == "expired_token") {
+            fail io_err("Microsoft device code expired")
+        } else {
+            fail io_err("Microsoft OAuth error: ${tok.error} ${tok.error_description}")
+        }
+    }
+}
+
+/// Refreshes an existing Microsoft account using its stored `refresh_token`.
+pub fn msa_refresh_account(
+    client_id: str,
+    refresh_token: str,
+    temp_dir: str,
+) -> Account needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let body = "grant_type=refresh_token&client_id=${url_encode(client_id)}&refresh_token=${url_encode(refresh_token)}&scope=${url_encode(MSA_SCOPE)}"
+    let tok_raw = msa_post_body(MSA_TOKEN_URL, "application/x-www-form-urlencoded", body, temp_dir)?
+    let tok = parse_ms_token(tok_raw)?
+    if (tok.access_token.expose().is_empty()) {
+        fail io_err("Failed to refresh Microsoft token: ${tok.error}")
+    }
+    let next_rt = if (tok.refresh_token.expose().is_empty()) { refresh_token.clone() } else { tok.refresh_token.expose().to_owned() }
+    msa_exchange_to_mc(client_id, tok.access_token.expose(), next_rt, temp_dir)?
+}
+
+test "parse device code and token responses" {
+    let dc_json = "{\"device_code\":\"DEV123\",\"user_code\":\"ABCD-EFGH\",\"verification_uri\":\"https://www.microsoft.com/link\",\"expires_in\":900,\"interval\":5}"
+    let dc = parse_device_code(dc_json)?
+    assert dc.device_code == "DEV123"
+    assert dc.user_code == "ABCD-EFGH"
+    assert dc.interval == 5
+
+    let pending = parse_ms_token("{\"error\":\"authorization_pending\"}")?
+    assert pending.error == "authorization_pending"
+    assert pending.access_token.expose().is_empty()
+
+    let ok = parse_ms_token("{\"access_token\":\"at1\",\"refresh_token\":\"rt1\"}")?
+    assert ok.access_token.expose() == "at1"
+    assert ok.refresh_token.expose() == "rt1"
+}
+
+test "parse xbl, xsts error, and mc profile responses" {
+    let xbl_json = "{\"Token\":\"xbl-tok\",\"DisplayClaims\":{\"xui\":[{\"uhs\":\"123456\"}]}}"
+    let xbl = parse_xbl_response(xbl_json)?
+    assert xbl.token.expose() == "xbl-tok"
+    assert xbl.uhs == "123456"
+    assert xbl.xerr == 0
+
+    let xerr = parse_xbl_response("{\"XErr\":2148916233}")?
+    assert xsts_error_message(xerr.xerr).contains("Xbox profile")
+
+    let prof = parse_mc_profile("{\"id\":\"abcd1234\",\"name\":\"Steve\"}")?
+    assert prof.name == "Steve"
+    assert prof.id == "abcd1234"
+}
+
+test "msa request builders and url_encode" {
+    assert url_encode("XboxLive.signin offline_access") == "XboxLive.signin%20offline_access"
+    assert build_xbl_request("abc").contains("d=abc")
+    assert build_xsts_request("xtok").contains("rp://api.minecraftservices.com/")
+    assert build_mc_login_request("u1", "t2").contains("XBL3.0 x=u1;t2")
+}

@@ -1,0 +1,296 @@
+namespace bloodmc
+
+/// MultiMC/Microsoft account record (`accounts.json` compatible) with redacted secret tokens.
+pub struct Account {
+    pub account_type: str,
+    pub player_name: str,
+    pub uuid: str,
+    pub active: bool,
+    pub access_token: std.Redacted<str>,
+    pub refresh_token: std.Redacted<str>,
+    pub client_id: str,
+    pub user_type: str,
+}
+
+/// Collection of accounts stored in `accounts.json`.
+pub struct AccountList {
+    pub format_version: u64,
+    pub accounts: Vec<Account>,
+}
+
+/// Clones an `Account` preserving redacted tokens.
+pub fn Account.clone_account(a: Account) -> Account {
+    Account {
+        account_type: a.account_type.clone(),
+        player_name: a.player_name.clone(),
+        uuid: a.uuid.clone(),
+        active: a.active,
+        access_token: std.Redacted.new(a.access_token.expose().to_owned()),
+        refresh_token: std.Redacted.new(a.refresh_token.expose().to_owned()),
+        client_id: a.client_id.clone(),
+        user_type: a.user_type.clone(),
+    }
+}
+
+/// Creates a safe offline Account entry (never touches network).
+pub fn offline_account(player_name: str, uuid: str = "00000000000030008000000000000000") -> Account {
+    Account {
+        account_type: "Offline",
+        player_name: player_name.clone(),
+        uuid: uuid.clone(),
+        active: true,
+        access_token: std.Redacted.new("0"),
+        refresh_token: std.Redacted.new(""),
+        client_id: "",
+        user_type: "offline",
+    }
+}
+
+/// Returns the active account (or the first account if none marked active).
+pub fn AccountList.active_account(list: AccountList) -> Option<Account> {
+    for a in list.accounts {
+        if (a.active) {
+            return .Some(a.clone_account())
+        }
+    }
+    if (list.accounts.is_empty()) {
+        return .None
+    }
+    .Some(list.accounts[0].clone_account())
+}
+
+/// Parses MultiMC `accounts.json` via zero-DOM `std.json.Cursor`.
+pub fn parse_accounts_json(src: str) -> AccountList fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let format_version = root.u64_or("formatVersion", 3)?
+    let accounts: Vec<Account> = Vec.new()
+    if root.opt_field("accounts")? is .Some(ac) {
+        let cur = ac
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            let account_type = item.str_or("type", "Offline")?
+            let active = item.bool_or("active", false)?
+            let player_name = "Player"
+            let uuid = "00000000000030008000000000000000"
+            if item.opt_field("profile")? is .Some(prof) {
+                player_name = prof.str_or("name", "Player")?
+                uuid = prof.str_or("id", uuid)?
+            }
+            let token = "0"
+            let refresh = ""
+            let cid = ""
+            if item.opt_field("ygg")? is .Some(ygg) {
+                token = ygg.str_or("token", "0")?
+            } else if item.opt_field("msa")? is .Some(msa) {
+                token = msa.str_or("access_token", "0")?
+                refresh = msa.str_or("refresh_token", "")?
+                cid = msa.str_or("client_id", "")?
+            }
+            let user_type = if (account_type == "MSA") { "msa" } else { "offline" }
+            accounts.push(Account {
+                account_type,
+                player_name,
+                uuid,
+                active,
+                access_token: std.Redacted.new(token),
+                refresh_token: std.Redacted.new(refresh),
+                client_id: cid,
+                user_type,
+            })
+        }
+    }
+    AccountList { format_version, accounts: move accounts }
+}
+
+/// Note: `std.Redacted` keeps secrets out of logs; `encode_accounts_json` serializes offline/MSA metadata.
+pub fn encode_accounts_json(list: AccountList) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\n    \"formatVersion\": ")
+    out.push_u64(list.format_version)
+    out.push_str(",\n    \"accounts\": [\n")
+    let n = list.accounts.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let a = list.accounts[i]
+        out.push_str("        {\n            \"type\": ")
+        push_json_str(mut out, a.account_type)
+        if (a.active) {
+            out.push_str(",\n            \"active\": true")
+        }
+        out.push_str(",\n            \"profile\": { \"name\": ")
+        push_json_str(mut out, a.player_name)
+        out.push_str(", \"id\": ")
+        push_json_str(mut out, a.uuid)
+        out.push_str(" }")
+        if (a.account_type == "MSA") {
+            out.push_str(",\n            \"msa\": { \"access_token\": ")
+            push_json_str(mut out, a.access_token.expose())
+            if (!a.refresh_token.expose().is_empty()) {
+                out.push_str(", \"refresh_token\": ")
+                push_json_str(mut out, a.refresh_token.expose())
+            }
+            if (!a.client_id.is_empty()) {
+                out.push_str(", \"client_id\": ")
+                push_json_str(mut out, a.client_id)
+            }
+            out.push_str(" }")
+        }
+        out.push_str("\n        }")
+        if (i + 1 < n) {
+            out.push_byte(',')
+        }
+        out.push_byte('\n')
+        continue(i + 1)
+    }
+    out.push_str("    ]\n}\n")
+    out.to_str() catch { _ => "{}\n" }
+}
+
+test "parse accounts.json keeps token redacted" {
+    let raw = "{\"formatVersion\":3,\"accounts\":[{\"type\":\"MSA\",\"active\":true,\"profile\":{\"name\":\"Steve\",\"id\":\"1234\"},\"msa\":{\"access_token\":\"super-secret-token\"}}]}"
+    let list = parse_accounts_json(raw)?
+    assert list.accounts.len() == 1
+    let active = list.active_account()
+    assert active.is_some()
+    if active is .Some(a) {
+        assert a.player_name == "Steve"
+        assert a.user_type == "msa"
+        assert a.access_token.expose() == "super-secret-token"
+    }
+}
+
+/// Loads `accounts.json` from disk (returns an empty `AccountList` if missing or invalid).
+pub fn load_accounts(path: str) -> AccountList needs { std.sys.Fs } {
+    if (!(std.sys.Fs.exists(path) catch { _ => false })) {
+        return AccountList { format_version: 3, accounts: Vec.new() }
+    }
+    let text = std.sys.Fs.read_text(path) catch { _ => return AccountList { format_version: 3, accounts: Vec.new() } }
+    parse_accounts_json(text) catch { _ => AccountList { format_version: 3, accounts: Vec.new() } }
+}
+
+/// Saves `AccountList` to `accounts.json` atomically.
+pub fn save_accounts(list: AccountList, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) catch { NotFound => "" }
+    if (!parent.is_empty()) {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(encode_accounts_json(list)))?
+}
+
+/// Adds or replaces an offline account and marks it active.
+pub fn AccountList.add_offline(mut list: AccountList, player_name: str) {
+    let name = player_name.trim()
+    if (name.is_empty()) {
+        return
+    }
+    let n = list.accounts.len()
+    let found = false
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        if (list.accounts[i].player_name == name && list.accounts[i].user_type == "offline") {
+            list.accounts[i].active = true
+            found = true
+        } else {
+            list.accounts[i].active = false
+        }
+        continue(i + 1)
+    }
+    if (!found) {
+        list.accounts.push(offline_account(name))
+    }
+}
+
+/// Marks the account matching `player_name` as active. Returns `true` if found.
+pub fn AccountList.set_active(mut list: AccountList, player_name: str) -> bool {
+    let found = false
+    let n = list.accounts.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        if (list.accounts[i].player_name == player_name) {
+            list.accounts[i].active = true
+            found = true
+        } else {
+            list.accounts[i].active = false
+        }
+        continue(i + 1)
+    }
+    found
+}
+
+/// Adds or replaces an authenticated Microsoft account and marks it active.
+pub fn AccountList.upsert_msa(mut list: AccountList, acct: Account) {
+    let n = list.accounts.len()
+    let found = false
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        if (list.accounts[i].uuid == acct.uuid && list.accounts[i].account_type == "MSA") {
+            list.accounts[i] = acct.clone_account()
+            list.accounts[i].active = true
+            found = true
+        } else {
+            list.accounts[i].active = false
+        }
+        continue(i + 1)
+    }
+    if (!found) {
+        let added = acct.clone_account()
+        added.active = true
+        list.accounts.push(move added)
+    }
+}
+
+/// Removes the account matching `player_name`. Returns `true` if removed.
+pub fn AccountList.remove(mut list: AccountList, player_name: str) -> bool {
+    let kept: Vec<Account> = Vec.new()
+    let removed = false
+    let n = list.accounts.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let a = list.accounts[i]
+        if (a.player_name == player_name && !removed) {
+            removed = true
+        } else {
+            kept.push(a.clone_account())
+        }
+        continue(i + 1)
+    }
+    list.accounts = move kept
+    if (!list.accounts.is_empty() && list.active_account().is_some()) {
+        let any_active = false
+        for a in list.accounts {
+            if (a.active) { any_active = true }
+        }
+        if (!any_active) {
+            list.accounts[0].active = true
+        }
+    }
+    removed
+}
+
+test "account list add, switch, remove, and persist via MemFs" {
+    provide { std.sys.MemFs } {
+        let list = AccountList { format_version: 3, accounts: Vec.new() }
+        list.add_offline("Steve")
+        list.add_offline("Alex")
+        assert list.accounts.len() == 2
+        if list.active_account() is .Some(a) {
+            assert a.player_name == "Alex"
+        } else {
+            assert false
+        }
+        assert list.set_active("Steve")
+        assert !list.set_active("Nobody")
+        save_accounts(list, "/b/accounts.json")?
+        let loaded = load_accounts("/b/accounts.json")
+        assert loaded.accounts.len() == 2
+        if loaded.active_account() is .Some(a) {
+            assert a.player_name == "Steve"
+        } else {
+            assert false
+        }
+        assert loaded.remove("Steve")
+        assert loaded.accounts.len() == 1
+        assert loaded.accounts[0].player_name == "Alex"
+        assert loaded.accounts[0].active
+    }
+}

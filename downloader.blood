@@ -1,0 +1,511 @@
+namespace bloodmc
+
+/// Resolved directory layout for shared BloodMC caches (`meta`, `versions`, `libraries`, `assets`).
+pub struct LauncherPaths {
+    pub root: str,
+    pub meta_dir: str,
+    pub versions_dir: str,
+    pub libraries_dir: str,
+    pub assets_dir: str,
+}
+
+/// Derives shared launcher cache directories from an `instances/` directory path.
+pub fn launcher_paths_from_instances_dir(instances_dir: str) -> LauncherPaths {
+    let parent = std.path.parent(instances_dir) catch { NotFound => "." }
+    let root = if (parent.is_empty()) { "." } else { std.path.normalize(parent) }
+    let base = if (root == ".") { "" } else { root.clone() }
+    let meta_dir = if (base.is_empty()) { "meta" } else { std.path.join(base, "meta") }
+    let versions_dir = if (base.is_empty()) { "versions" } else { std.path.join(base, "versions") }
+    let libraries_dir = if (base.is_empty()) { "libraries" } else { std.path.join(base, "libraries") }
+    let assets_dir = if (base.is_empty()) { "assets" } else { std.path.join(base, "assets") }
+    LauncherPaths {
+        root,
+        meta_dir,
+        versions_dir,
+        libraries_dir,
+        assets_dir,
+    }
+}
+
+pub fn LauncherPaths.manifest_path(p: LauncherPaths) -> str {
+    std.path.join(p.meta_dir, "version_manifest_v2.json")
+}
+
+pub fn LauncherPaths.version_json_path(p: LauncherPaths, ver: str) -> str {
+    std.path.join(std.path.join(std.path.join(p.meta_dir, "versions"), ver), "$ver.json")
+}
+
+pub fn LauncherPaths.client_jar_path(p: LauncherPaths, ver: str) -> str {
+    std.path.join(std.path.join(p.versions_dir, ver), "$ver.jar")
+}
+
+pub fn LauncherPaths.asset_index_path(p: LauncherPaths, id: str) -> str {
+    std.path.join(std.path.join(p.assets_dir, "indexes"), "$id.json")
+}
+
+pub fn LauncherPaths.asset_object_path(p: LauncherPaths, hash: str) -> str {
+    std.path.join(std.path.join(p.assets_dir, "objects"), asset_object_rel_path(hash))
+}
+
+/// Computes lowercase hex SHA-1 digest of `bytes`.
+pub fn sha1_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha1(bytes)
+    std.enc.hex_str(digest)
+}
+
+/// Returns `true` if `path` exists and matches expected size (when `>= 0`) and SHA-1 (when non-empty and not `fast`).
+pub fn verify_cached_file(path: str, expected_sha1: str, expected_size: i64 = -1, fast: bool = false) -> bool needs { std.sys.Fs } {
+    if (!(std.sys.Fs.exists(path) catch { _ => false })) {
+        return false
+    }
+    if (expected_size >= 0) {
+        let st = std.sys.Fs.stat(path) catch { _ => return false }
+        if (st.len != expected_size.to_u64()) {
+            return false
+        }
+    }
+    if (!fast && !expected_sha1.is_empty()) {
+        let data = std.sys.Fs.read(path) catch { _ => return false }
+        let got = sha1_hex(data)
+        return got == std.text.ascii_lower_str(expected_sha1)
+    }
+    true
+}
+
+fn curl_exe_name() -> str needs { std.sys.Env } {
+    if (std.sys.host_is_windows()) { "curl.exe" } else { "curl" }
+}
+
+fn tar_exe_name() -> str needs { std.sys.Env } {
+    if (std.sys.host_is_windows()) { "tar.exe" } else { "tar" }
+}
+
+fn io_err(msg: str) -> std.sys.IoError {
+    std.sys.IoError {
+        kind: .Invalid,
+        path: msg.clone(),
+    }
+}
+
+/// Downloads `url` to `dest` via system `curl` with strict TLS and atomic SHA-1-verified replacement.
+/// Returns `true` when downloaded, `false` when a verified cached copy was already present.
+pub fn download_file_verified(
+    url: str,
+    dest: str,
+    expected_sha1: str = "",
+    expected_size: i64 = -1,
+    force: bool = false,
+    fast_cache_check: bool = false,
+) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if (!force && verify_cached_file(dest, expected_sha1, expected_size, fast_cache_check)) {
+        return false
+    }
+    let parent = std.path.parent(dest) catch { NotFound => "" }
+    if (!parent.is_empty()) {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let part = "$dest.part"
+    let cmd = std.sys.command(curl_exe_name())
+    cmd.args.push("--fail")
+    cmd.args.push("--silent")
+    cmd.args.push("--show-error")
+    cmd.args.push("--location")
+    cmd.args.push("--retry")
+    cmd.args.push("2")
+    cmd.args.push("--connect-timeout")
+    cmd.args.push("15")
+    cmd.args.push("--output")
+    cmd.args.push(part.clone())
+    cmd.args.push(url.clone())
+
+    let res = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.remove(part) catch { _ => () }
+            fail std.sys.IoError { kind, path }
+        },
+        std.sys.Nonzero { .. } => {
+            std.sys.Fs.remove(part) catch { _ => () }
+            fail io_err("download failed: $url")
+        },
+    }
+    let _ = res
+
+    if (!verify_cached_file(part, expected_sha1, expected_size)) {
+        std.sys.Fs.remove(part) catch { _ => () }
+        fail io_err("integrity check failed for $dest")
+    }
+    std.sys.Fs.rename(part, dest)?
+    true
+}
+
+/// Download specification for a single active Minecraft library or native JAR.
+@derive(Eq, Show)
+pub struct ResolvedDownload {
+    pub url: str,
+    pub rel_path: str,
+    pub sha1: str,
+    pub size: i64,
+    pub is_native: bool,
+}
+
+/// Resolves the download URL, cache relative path, SHA-1, and size for a `Library`.
+pub fn resolve_library_download(lib: Library, host_os: OpSys, host_arch: Arch) -> Option<ResolvedDownload> {
+    if (!lib.is_active(host_os, host_arch)) {
+        return .None
+    }
+    if (lib.is_native) {
+        let cls_raw = lib.native_classifier_for(host_os)?
+        let cls = cls_raw.replace("$${arch}", arch_bits(host_arch))
+        for pair in lib.classifier_downloads {
+            if (pair.0 == cls) {
+                let d = pair.1
+                let rel = if (!d.path.is_empty()) {
+                    d.path.clone()
+                } else {
+                    lib.storage_suffix(host_os).replace("$${arch}", arch_bits(host_arch))
+                }
+                if (!d.url.is_empty()) {
+                    return .Some(ResolvedDownload {
+                        url: d.url.clone(),
+                        rel_path: rel,
+                        sha1: d.sha1.clone(),
+                        size: d.size,
+                        is_native: true,
+                    })
+                }
+            }
+        }
+        return .None
+    }
+
+    if lib.artifact is .Some(d) {
+        let rel = if (!d.path.is_empty()) {
+            d.path.clone()
+        } else {
+            lib.storage_suffix(host_os)
+        }
+        if (!d.url.is_empty()) {
+            return .Some(ResolvedDownload {
+                url: d.url.clone(),
+                rel_path: rel,
+                sha1: d.sha1.clone(),
+                size: d.size,
+                is_native: false,
+            })
+        }
+    }
+
+    let rel = lib.storage_suffix(host_os)
+    if (!lib.absolute_url.is_empty()) {
+        return .Some(ResolvedDownload {
+            url: lib.absolute_url.clone(),
+            rel_path: rel,
+            sha1: "",
+            size: -1,
+            is_native: false,
+        })
+    }
+    let repo = if (!lib.repository_url.is_empty()) { lib.repository_url } else { MOJANG_LIBRARIES_BASE }
+    let trimmed_repo = if (repo.ends_with("/")) { repo[0..(repo.len() - 1)].clone() } else { repo.clone() }
+    .Some(ResolvedDownload {
+        url: "$trimmed_repo/$rel",
+        rel_path: rel,
+        sha1: "",
+        size: -1,
+        is_native: false,
+    })
+}
+
+/// Rejects unsafe archive member paths (empty, absolute, Windows drive letters, or `..` traversal).
+pub fn is_safe_archive_entry(entry: str) -> bool {
+    let e = entry.trim()
+    if (e.is_empty()) {
+        return false
+    }
+    if (e.starts_with("/") || e.starts_with("\\")) {
+        return false
+    }
+    // Reject Windows drive letter paths like "C:/..."
+    if (e.len() >= 2 && e.byte(1) == ':') {
+        return false
+    }
+    let norm = e.replace("\\", "/")
+    for seg in norm.split("/") {
+        if (seg == "..") {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns whether a native JAR entry should be extracted into the natives directory.
+pub fn should_extract_native_entry(entry: str, excludes: Vec<str>) -> bool {
+    let e = entry.trim()
+    if (!is_safe_archive_entry(e)) {
+        return false
+    }
+    if (e.ends_with("/") || e.ends_with("\\")) {
+        return false
+    }
+    let norm = e.replace("\\", "/")
+    if (norm.starts_with("META-INF/")) {
+        return false
+    }
+    for ex in excludes {
+        if (!ex.is_empty() && norm.starts_with(ex)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Safely extracts allowed native library entries from `jar_path` into `dest_dir` via system `tar`.
+/// Returns the number of extracted entries.
+pub fn extract_native_jar(jar_path: str, dest_dir: str, excludes: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dest_dir)?
+    let list_cmd = std.sys.command(tar_exe_name())
+    list_cmd.args.push("-tf")
+    list_cmd.args.push(jar_path.clone())
+    let list_out = std.sys.Process.run(list_cmd) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.sys.Nonzero { .. } => fail io_err("failed to inspect native jar: $jar_path"),
+    }
+
+    let wanted: Vec<str> = Vec.new()
+    for line in list_out.stdout.lines() {
+        let entry = line.trim()
+        if (should_extract_native_entry(entry, excludes)) {
+            wanted.push(entry)
+        }
+    }
+    if (wanted.is_empty()) {
+        return 0
+    }
+
+    let extract_cmd = std.sys.command(tar_exe_name())
+    extract_cmd.args.push("-xf")
+    extract_cmd.args.push(jar_path.clone())
+    extract_cmd.args.push("-C")
+    extract_cmd.args.push(dest_dir.clone())
+    extract_cmd.args.push("--")
+    for w in wanted {
+        extract_cmd.args.push(w.clone())
+    }
+    let _ = std.sys.Process.run(extract_cmd) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.sys.Nonzero { .. } => fail io_err("failed to extract native jar: $jar_path"),
+    }
+    wanted.len()
+}
+
+/// Counts summary of a `fetch_version_artifacts` operation.
+@derive(Eq, Show)
+pub struct FetchSummary {
+    pub version_id: str,
+    pub client_downloaded: bool,
+    pub libs_downloaded: u64,
+    pub libs_cached: u64,
+    pub natives_extracted: u64,
+    pub assets_downloaded: u64,
+    pub assets_cached: u64,
+}
+
+/// Ensures Mojang version metadata JSON is cached and returns its parsed `MojangVersion`.
+pub fn ensure_mojang_version(
+    paths: LauncherPaths,
+    version_id: str,
+    refresh_manifest: bool = false,
+) -> MojangVersion needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let ver_path = paths.version_json_path(version_id)
+    if (!refresh_manifest && std.sys.Fs.exists(ver_path)?) {
+        let text = std.sys.Fs.read_text(ver_path)?
+        return parse_mojang_version(text)?
+    }
+
+    let manifest_path = paths.manifest_path()
+    let _ = download_file_verified(MOJANG_MANIFEST_URL, manifest_path, "", -1, refresh_manifest)?
+    let manifest_text = std.sys.Fs.read_text(manifest_path)?
+    let manifest = parse_version_manifest(manifest_text)?
+    let .Some(entry) = manifest.find(version_id) else {
+        fail io_err("Minecraft version '$version_id' not found in Mojang manifest")
+    }
+    let _ = download_file_verified(entry.url, ver_path, entry.sha1, -1, false)?
+    let ver_text = std.sys.Fs.read_text(ver_path)?
+    parse_mojang_version(ver_text)?
+}
+
+/// Renders a single-line `\r` progress bar (e.g. `  assets [##########----------] 2020/4041 (50%)`).
+fn render_progress_bar(label: str, done: u64, total: u64, dl: u64, cached: u64) -> str {
+    let width: u64 = 20
+    let pct: u64 = if (total == 0) { 100 } else { (done * 100) / total }
+    let filled: u64 = if (total == 0) { width } else { (done * width) / total }
+    let bar = std.bytes.Bytes.with_capacity(width)
+    loop (i: u64 = 0) {
+        if (i >= width) { break }
+        if (i < filled) {
+            bar.push_byte('#')
+        } else {
+            bar.push_byte('-')
+        }
+        continue(i + 1)
+    }
+    let bar_s = bar.to_str() catch { _ => "--------------------" }
+    "\r  $label [$bar_s] $done/$total (${pct}%)  dl=$dl cached=$cached"
+}
+
+/// Downloads and verifies client JAR, active libraries, natives, and optionally assets for `mv`.
+pub fn fetch_version_artifacts(
+    paths: LauncherPaths,
+    mv: MojangVersion,
+    natives_dir: str,
+    host_os: OpSys,
+    host_arch: Arch,
+    with_assets: bool = true,
+    verbose: bool = false,
+    fast_verify: bool = false,
+) -> FetchSummary needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let client_downloaded = false
+    if mv.client_download is .Some(cd) {
+        let jar_path = paths.client_jar_path(mv.id)
+        if (verbose) { std.sys.Stdio.write_out("  checking client ${mv.id}.jar\n")? }
+        client_downloaded = download_file_verified(cd.url, jar_path, cd.sha1, cd.size, false, fast_verify)?
+        if (verbose && client_downloaded) { std.sys.Stdio.write_out("  downloaded client ${mv.id}.jar\n")? }
+    }
+
+    let libs_downloaded: u64 = 0
+    let libs_cached: u64 = 0
+    let natives_extracted: u64 = 0
+
+    let total_libs = mv.libraries.len()
+    loop (i: u64 = 0) {
+        if (i >= total_libs) { break }
+        let lib = mv.libraries[i]
+        if resolve_library_download(lib, host_os, host_arch) is .Some(rd) {
+            let dest = std.path.join(paths.libraries_dir, rd.rel_path)
+            let dl = download_file_verified(rd.url, dest, rd.sha1, rd.size, false, fast_verify)?
+            if (dl) {
+                libs_downloaded += 1
+            } else {
+                libs_cached += 1
+            }
+            if (rd.is_native) {
+                natives_extracted += extract_native_jar(dest, natives_dir, lib.extract_exclude)?
+            }
+        }
+        if (verbose && (((i + 1) % 5 == 0) || (i + 1 == total_libs))) {
+            std.sys.Stdio.write_out(render_progress_bar("libs", i + 1, total_libs, libs_downloaded, libs_cached))?
+        }
+        continue(i + 1)
+    }
+    if (verbose && total_libs > 0) {
+        std.sys.Stdio.write_out("\n")?
+    }
+
+    let assets_downloaded: u64 = 0
+    let assets_cached: u64 = 0
+    if (with_assets) {
+        if mv.asset_index is .Some(ai) {
+            let idx_path = paths.asset_index_path(ai.id)
+            if (!ai.url.is_empty()) {
+                let _ = download_file_verified(ai.url, idx_path, ai.sha1, ai.size, false, fast_verify)?
+            }
+            if (std.sys.Fs.exists(idx_path)?) {
+                let idx_text = std.sys.Fs.read_text(idx_path)?
+                let objs = parse_asset_index(idx_text)?
+                let n = objs.len()
+                if (verbose) { std.sys.Stdio.write_out("  checking $n assets (index ${ai.id})\n")? }
+                loop (j: u64 = 0) {
+                    if (j >= n) { break }
+                    let obj = objs[j]
+                    let obj_path = paths.asset_object_path(obj.hash)
+                    let url = asset_object_url(obj.hash)
+                    let dl = download_file_verified(url, obj_path, obj.hash, obj.size.to_i64(), false, fast_verify)?
+                    if (dl) {
+                        assets_downloaded += 1
+                    } else {
+                        assets_cached += 1
+                    }
+                    if (verbose && (((j + 1) % 25 == 0) || (j + 1 == n))) {
+                        std.sys.Stdio.write_out(render_progress_bar("assets", j + 1, n, assets_downloaded, assets_cached))?
+                    }
+                    continue(j + 1)
+                }
+                if (verbose && n > 0) {
+                    std.sys.Stdio.write_out("\n")?
+                }
+            }
+        }
+    }
+
+    FetchSummary {
+        version_id: mv.id.clone(),
+        client_downloaded,
+        libs_downloaded,
+        libs_cached,
+        natives_extracted,
+        assets_downloaded,
+        assets_cached,
+    }
+}
+
+test "sha1_hex matches known test vector" {
+    assert sha1_hex(std.bytes.of_str("abc")) == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert sha1_hex(std.bytes.of_str("")) == "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+}
+
+test "launcher paths derive from instances dir" {
+    let p = launcher_paths_from_instances_dir("instances")
+    assert p.meta_dir == "meta"
+    assert p.libraries_dir == "libraries"
+    assert p.versions_dir == "versions"
+    assert p.assets_dir == "assets"
+    assert p.client_jar_path("1.21.4").ends_with("1.21.4.jar")
+    assert p.version_json_path("1.21.4").ends_with("1.21.4.json")
+}
+
+test "safe archive entry filtering blocks traversal and META-INF" {
+    let excludes: Vec<str> = ["META-INF/", "module-info.class"]
+    assert should_extract_native_entry("lwjgl.dll", excludes)
+    assert should_extract_native_entry("org/lwjgl/glfw.dll", excludes)
+    assert !should_extract_native_entry("META-INF/MANIFEST.MF", excludes)
+    assert !should_extract_native_entry("module-info.class", excludes)
+    assert !should_extract_native_entry("../evil.dll", excludes)
+    assert !should_extract_native_entry("a/../../evil.dll", excludes)
+    assert !should_extract_native_entry("/etc/passwd", excludes)
+    assert !should_extract_native_entry("C:/Windows/System32/evil.dll", excludes)
+    assert !should_extract_native_entry("dir/", excludes)
+}
+
+test "verify_cached_file checks size and sha1 via MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cache")?
+        std.sys.write_text("/cache/test.txt", "abc")?
+        assert verify_cached_file("/cache/test.txt", "a9993e364706816aba3e25717850c26c9cd0d89d", 3)
+        assert verify_cached_file("/cache/test.txt", "A9993E364706816ABA3E25717850C26C9CD0D89D", 3)
+        assert !verify_cached_file("/cache/test.txt", "deadbeef", 3)
+        assert !verify_cached_file("/cache/test.txt", "a9993e364706816aba3e25717850c26c9cd0d89d", 99)
+        assert !verify_cached_file("/cache/missing.txt", "", -1)
+    }
+}
+
+test "resolve_library_download resolves artifact and native classifier" {
+    let simple = "{\"name\":\"com.google.code.gson:gson:2.10.1\",\"downloads\":{\"artifact\":{\"path\":\"com/google/code/gson/gson/2.10.1/gson-2.10.1.jar\",\"url\":\"https://libraries.minecraft.net/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar\",\"sha1\":\"abc\",\"size\":10}}}"
+    let lib = parse_library_cursor(std.json.Cursor.new(std.bytes.of_str(simple)))?
+    let rd = resolve_library_download(lib, .Windows, .X64)
+    assert rd.is_some()
+    if rd is .Some(d) {
+        assert !d.is_native
+        assert d.sha1 == "abc"
+        assert d.size == 10
+    }
+
+    let nat = "{\"name\":\"org.lwjgl.lwjgl:lwjgl-platform:2.9.4\",\"natives\":{\"windows\":\"natives-windows-$${arch}\"},\"downloads\":{\"classifiers\":{\"natives-windows-64\":{\"path\":\"org/lwjgl/lwjgl-platform-2.9.4-natives-windows-64.jar\",\"url\":\"https://libraries.minecraft.net/nat.jar\",\"sha1\":\"def\",\"size\":20}}}}"
+    let nlib = parse_library_cursor(std.json.Cursor.new(std.bytes.of_str(nat)))?
+    let nrd = resolve_library_download(nlib, .Windows, .X64)
+    assert nrd.is_some()
+    if nrd is .Some(d) {
+        assert d.is_native
+        assert d.url == "https://libraries.minecraft.net/nat.jar"
+        assert d.sha1 == "def"
+    }
+}

@@ -1,0 +1,504 @@
+namespace bloodmc
+
+/// Severity matching MultiMC's `ProblemSeverity`.
+@derive(Copy, Eq, Show)
+pub enum ProblemSeverity {
+    None,
+    Warning,
+    Error,
+}
+
+fn severity_rank(s: ProblemSeverity) -> u64 {
+    match s {
+        .None => 0,
+        .Warning => 1,
+        .Error => 2,
+    }
+}
+
+/// Mojang asset index metadata attached to `net.minecraft`.
+@derive(Eq, Show)
+pub struct AssetIndexInfo {
+    pub id: str,
+    pub url: str,
+    pub sha1: str,
+    pub size: i64,
+    pub total_size: i64,
+}
+
+/// Component entry in `mmc-pack.json` (`formatVersion: 1`).
+@derive(Eq, Show)
+pub struct PackComponent {
+    pub uid: str,
+    pub version: str,
+    pub cached_name: str,
+    pub cached_version: str,
+    pub dependency_only: bool,
+    pub important: bool,
+    pub disabled: bool,
+}
+
+/// Parsed `mmc-pack.json` component list.
+pub struct PackProfile {
+    pub format_version: u64,
+    pub components: Vec<PackComponent>,
+}
+
+/// Creates a new `PackProfile` with `formatVersion: 1`.
+pub fn pack_profile_new() -> PackProfile {
+    PackProfile { format_version: 1, components: Vec.new() }
+}
+
+/// Finds a component version by `uid` (e.g. `"net.minecraft"`, `"net.fabricmc.fabric-loader"`).
+pub fn PackProfile.version_of(p: PackProfile, uid: str) -> Option<str> {
+    for c in p.components {
+        if (c.uid == uid) {
+            return .Some(c.version.clone())
+        }
+    }
+    .None
+}
+
+/// Parses `mmc-pack.json` text via zero-DOM `std.json.Cursor`.
+pub fn parse_pack_profile(src: str) -> PackProfile fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let format_version = root.u64_or("formatVersion", 1)?
+    let components: Vec<PackComponent> = Vec.new()
+    if root.opt_field("components")? is .Some(comp_cur) {
+        let cc = comp_cur
+        loop {
+            let .Some(item) = cc.next_elem()? else { break }
+            components.push(PackComponent {
+                uid: item.str_or("uid", "")?,
+                version: item.str_or("version", "")?,
+                cached_name: item.str_or("cachedName", "")?,
+                cached_version: item.str_or("cachedVersion", "")?,
+                dependency_only: item.bool_or("dependencyOnly", false)?,
+                important: item.bool_or("important", false)?,
+                disabled: item.bool_or("disabled", false)?,
+            })
+        }
+    }
+    PackProfile { format_version, components: move components }
+}
+
+/// Escapes a JSON string value into `out`.
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let b = s.byte(i)
+        if (b == '"') {
+            out.push_str("\\\"")
+        } else if (b == '\\') {
+            out.push_str("\\\\")
+        } else if (b == '\n') {
+            out.push_str("\\n")
+        } else if (b == '\r') {
+            out.push_str("\\r")
+        } else if (b == '\t') {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(b)
+        }
+        continue(i + 1)
+    }
+    out.push_byte('"')
+}
+
+/// Encodes `PackProfile` back to MultiMC-compatible `mmc-pack.json`.
+pub fn encode_pack_profile(p: PackProfile) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("{\n    \"formatVersion\": ")
+    out.push_u64(p.format_version)
+    out.push_str(",\n    \"components\": [\n")
+    let n = p.components.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let c = p.components[i]
+        out.push_str("        {\n            \"uid\": ")
+        push_json_str(mut out, c.uid)
+        if (!c.version.is_empty()) {
+            out.push_str(",\n            \"version\": ")
+            push_json_str(mut out, c.version)
+        }
+        if (!c.cached_name.is_empty()) {
+            out.push_str(",\n            \"cachedName\": ")
+            push_json_str(mut out, c.cached_name)
+        }
+        if (!c.cached_version.is_empty()) {
+            out.push_str(",\n            \"cachedVersion\": ")
+            push_json_str(mut out, c.cached_version)
+        }
+        if (c.dependency_only) {
+            out.push_str(",\n            \"dependencyOnly\": true")
+        }
+        if (c.important) {
+            out.push_str(",\n            \"important\": true")
+        }
+        if (c.disabled) {
+            out.push_str(",\n            \"disabled\": true")
+        }
+        out.push_str("\n        }")
+        if (i + 1 < n) {
+            out.push_byte(',')
+        }
+        out.push_byte('\n')
+        continue(i + 1)
+    }
+    out.push_str("    ]\n}\n")
+    out.to_str() catch { _ => "{}\n" }
+}
+
+/// Parsed MultiMC OneSix version JSON patch (`net.minecraft`, Fabric, Forge, LWJGL, etc.).
+pub struct VersionFile {
+    pub uid: str,
+    pub version: str,
+    pub name: str,
+    pub mc_type: str,
+    pub main_class: str,
+    pub applet_class: str,
+    pub minecraft_arguments: str,
+    pub add_tweakers: Vec<str>,
+    pub traits: Vec<str>,
+    pub add_jvm_args: Vec<str>,
+    pub compatible_java_majors: Vec<u64>,
+    pub main_jar: Option<Library>,
+    pub asset_index: Option<AssetIndexInfo>,
+    pub libraries: Vec<Library>,
+    pub maven_files: Vec<Library>,
+    pub problem_severity: ProblemSeverity,
+}
+
+/// Parses a MultiMC OneSix component `VersionFile` via zero-DOM `std.json.Cursor`.
+pub fn parse_version_file(src: str) -> VersionFile fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let uid = root.str_or("uid", "")?
+    let version = root.str_or("version", "")?
+    let name = root.str_or("name", "")?
+    let mc_type = root.str_or("type", "")?
+    let main_class = root.str_or("mainClass", "")?
+    let applet_class = root.str_or("appletClass", "")?
+    let minecraft_arguments = root.str_or("minecraftArguments", "")?
+
+    let add_tweakers: Vec<str> = Vec.new()
+    if root.opt_field("+tweakers")? is .Some(tc) {
+        let cur = tc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            add_tweakers.push(item.as_str()?)
+        }
+    }
+
+    let traits: Vec<str> = Vec.new()
+    if root.opt_field("+traits")? is .Some(trc) {
+        let cur = trc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            traits.push(item.as_str()?)
+        }
+    }
+
+    let add_jvm_args: Vec<str> = Vec.new()
+    if root.opt_field("+jvmArgs")? is .Some(jc) {
+        let cur = jc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            add_jvm_args.push(item.as_str()?)
+        }
+    }
+
+    let compatible_java_majors: Vec<u64> = Vec.new()
+    if root.opt_field("compatibleJavaMajors")? is .Some(mc) {
+        let cur = mc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            compatible_java_majors.push(item.as_u64()?)
+        }
+    }
+
+    let asset_index: Option<AssetIndexInfo> = .None
+    if root.opt_field("assetIndex")? is .Some(ac) {
+        asset_index = .Some(AssetIndexInfo {
+            id: ac.str_or("id", "legacy")?,
+            url: ac.str_or("url", "")?,
+            sha1: ac.str_or("sha1", "")?,
+            size: ac.i64_or("size", -1)?,
+            total_size: ac.i64_or("totalSize", -1)?,
+        })
+    }
+
+    let main_jar: Option<Library> = .None
+    if root.opt_field("mainJar")? is .Some(mjc) {
+        main_jar = .Some(parse_library_cursor(mjc)?)
+    }
+
+    let problem_severity: ProblemSeverity = .None
+    let libraries: Vec<Library> = Vec.new()
+    let has_libs = root.opt_field("libraries")? is .Some(_)
+    let has_plus = root.opt_field("+libraries")? is .Some(_)
+    if (has_libs && has_plus) {
+        problem_severity = .Warning
+    }
+    if root.opt_field("libraries")? is .Some(lc) {
+        let cur = lc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            libraries.push(parse_library_cursor(item)?)
+        }
+    }
+    if root.opt_field("+libraries")? is .Some(plc) {
+        let cur = plc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            libraries.push(parse_library_cursor(item)?)
+        }
+    }
+
+    let maven_files: Vec<Library> = Vec.new()
+    if root.opt_field("mavenFiles")? is .Some(mfc) {
+        let cur = mfc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            maven_files.push(parse_library_cursor(item)?)
+        }
+    }
+
+    VersionFile {
+        uid,
+        version,
+        name,
+        mc_type,
+        main_class,
+        applet_class,
+        minecraft_arguments,
+        add_tweakers: move add_tweakers,
+        traits: move traits,
+        add_jvm_args: move add_jvm_args,
+        compatible_java_majors: move compatible_java_majors,
+        main_jar: move main_jar,
+        asset_index: move asset_index,
+        libraries: move libraries,
+        maven_files: move maven_files,
+        problem_severity,
+    }
+}
+
+/// Merged launch profile matching MultiMC's `LaunchProfile`.
+pub struct LaunchProfile {
+    pub minecraft_version: str,
+    pub minecraft_version_type: str,
+    pub asset_index: Option<AssetIndexInfo>,
+    pub minecraft_arguments: str,
+    pub tweakers: Vec<str>,
+    pub main_class: str,
+    pub applet_class: str,
+    pub jvm_args: Vec<str>,
+    pub compatible_java_majors: Vec<u64>,
+    pub libraries: Vec<Library>,
+    pub native_libraries: Vec<Library>,
+    pub maven_files: Vec<Library>,
+    pub main_jar: Option<Library>,
+    pub traits: Vec<str>,
+    pub problem_severity: ProblemSeverity,
+}
+
+/// Creates an empty `LaunchProfile`.
+pub fn launch_profile_new() -> LaunchProfile {
+    LaunchProfile {
+        minecraft_version: "",
+        minecraft_version_type: "",
+        asset_index: .None,
+        minecraft_arguments: "",
+        tweakers: Vec.new(),
+        main_class: "",
+        applet_class: "",
+        jvm_args: Vec.new(),
+        compatible_java_majors: Vec.new(),
+        libraries: Vec.new(),
+        native_libraries: Vec.new(),
+        maven_files: Vec.new(),
+        main_jar: .None,
+        traits: Vec.new(),
+        problem_severity: .None,
+    }
+}
+
+fn find_lib_index(list: Vec<Library>, needle: GradleSpecifier) -> Option<u64> {
+    let found: Option<u64> = .None
+    let n = list.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { return found }
+        if (list[i].raw_name.match_name(needle)) {
+            if (found.is_some()) {
+                return .None
+            }
+            found = .Some(i)
+        }
+        continue(i + 1)
+    }
+}
+
+/// Applies a single active `Library` into `profile`, deduplicating by Maven name and keeping highest `Version`.
+pub fn LaunchProfile.apply_library(mut p: LaunchProfile, lib: Library, host_os: OpSys, host_arch: Arch) {
+    if (!lib.is_active(host_os, host_arch)) {
+        return
+    }
+    let copy = lib.clone_lib()
+    if (copy.is_native) {
+        if find_lib_index(p.native_libraries, copy.raw_name) is .Some(idx) {
+            let existing = p.native_libraries[idx].version()
+            if (cmp_version(parse_version(copy.version()), parse_version(existing)) == .Greater) {
+                p.native_libraries[idx] = move copy
+            }
+        } else {
+            p.native_libraries.push(move copy)
+        }
+    } else {
+        if find_lib_index(p.libraries, copy.raw_name) is .Some(idx) {
+            let existing = p.libraries[idx].version()
+            if (cmp_version(parse_version(copy.version()), parse_version(existing)) == .Greater) {
+                p.libraries[idx] = move copy
+            }
+        } else {
+            p.libraries.push(move copy)
+        }
+    }
+}
+
+/// Applies a `VersionFile` layer onto `profile` following MultiMC's exact merge semantics.
+pub fn LaunchProfile.apply_version_file(mut p: LaunchProfile, vf: VersionFile, host_os: OpSys, host_arch: Arch) {
+    if (vf.uid == "net.minecraft") {
+        if (!vf.version.is_empty()) { p.minecraft_version = vf.version.clone() }
+        if (!vf.mc_type.is_empty()) { p.minecraft_version_type = vf.mc_type.clone() }
+        if vf.asset_index is .Some(ai) {
+            p.asset_index = .Some(AssetIndexInfo {
+                id: ai.id.clone(),
+                url: ai.url.clone(),
+                sha1: ai.sha1.clone(),
+                size: ai.size,
+                total_size: ai.total_size,
+            })
+        }
+    }
+    if vf.main_jar is .Some(mj) {
+        p.main_jar = .Some(mj.clone_lib())
+    }
+    if (!vf.main_class.is_empty()) { p.main_class = vf.main_class.clone() }
+    if (!vf.applet_class.is_empty()) { p.applet_class = vf.applet_class.clone() }
+    if (!vf.minecraft_arguments.is_empty()) { p.minecraft_arguments = vf.minecraft_arguments.clone() }
+
+    // Tweakers: existing tweakers overridden by new ones move to the end.
+    if (!vf.add_tweakers.is_empty()) {
+        let merged: Vec<str> = Vec.new()
+        for existing in p.tweakers {
+            let overridden = false
+            for incoming in vf.add_tweakers {
+                if (incoming == existing) {
+                    overridden = true
+                }
+            }
+            if (!overridden) {
+                merged.push(existing.clone())
+            }
+        }
+        for incoming in vf.add_tweakers {
+            merged.push(incoming.clone())
+        }
+        p.tweakers = move merged
+    }
+
+    // Traits: set union preserving order.
+    for tr in vf.traits {
+        if (!p.traits.contains(tr)) {
+            p.traits.push(tr.clone())
+        }
+    }
+
+    for arg in vf.add_jvm_args {
+        p.jvm_args.push(arg.clone())
+    }
+
+    if (!vf.compatible_java_majors.is_empty()) {
+        let majors: Vec<u64> = Vec.new()
+        for m in vf.compatible_java_majors {
+            majors.push(m)
+        }
+        p.compatible_java_majors = move majors
+    }
+
+    for lib in vf.libraries {
+        p.apply_library(lib, host_os, host_arch)
+    }
+
+    for mf in vf.maven_files {
+        if (mf.is_active(host_os, host_arch) && !mf.is_native) {
+            p.maven_files.push(mf.clone_lib())
+        }
+    }
+
+    if (severity_rank(p.problem_severity) < severity_rank(vf.problem_severity)) {
+        p.problem_severity = vf.problem_severity
+    }
+}
+
+/// Returns the asset index id (defaulting to `"legacy"`).
+pub fn LaunchProfile.assets_id(p: LaunchProfile) -> str {
+    if p.asset_index is .Some(ai) {
+        ai.id.clone()
+    } else {
+        "legacy"
+    }
+}
+
+/// Collects resolved classpath JAR paths (with `mainJar` last) and native archive paths.
+pub fn LaunchProfile.library_files(p: LaunchProfile, host_os: OpSys, host_arch: Arch, override_dir: str = "") -> (Vec<str>, Vec<str>) {
+    let jars: Vec<str> = Vec.new()
+    let natives: Vec<str> = Vec.new()
+    for lib in p.libraries {
+        jars.push(lib.resolved_path(host_os, host_arch, override_dir))
+    }
+    if p.main_jar is .Some(mj) {
+        jars.push(mj.resolved_path(host_os, host_arch, override_dir))
+    }
+    for nlib in p.native_libraries {
+        natives.push(nlib.resolved_path(host_os, host_arch, override_dir))
+    }
+    (move jars, move natives)
+}
+
+test "pack profile parse and encode roundtrip" {
+    let raw = "{\"formatVersion\":1,\"components\":[{\"uid\":\"net.minecraft\",\"version\":\"1.21.4\",\"important\":true},{\"uid\":\"net.fabricmc.fabric-loader\",\"version\":\"0.16.9\"}]}"
+    let pp = parse_pack_profile(raw)?
+    assert pp.format_version == 1
+    assert pp.components.len() == 2
+    assert (pp.version_of("net.minecraft") ?? "") == "1.21.4"
+    assert (pp.version_of("net.fabricmc.fabric-loader") ?? "") == "0.16.9"
+
+    let encoded = encode_pack_profile(pp)
+    let pp2 = parse_pack_profile(encoded)?
+    assert pp2.components.len() == 2
+    assert pp2.components[0].important
+}
+
+test "launch profile merges patches and keeps highest library version" {
+    let base_json = "{\"uid\":\"net.minecraft\",\"version\":\"1.20.4\",\"type\":\"release\",\"mainClass\":\"net.minecraft.client.main.Main\",\"minecraftArguments\":\"--username $${auth_player_name} --version $${version_name}\",\"assetIndex\":{\"id\":\"12\"},\"+tweakers\":[\"a.Tweak\",\"b.Tweak\"],\"libraries\":[{\"name\":\"org.ow2.asm:asm:9.5\"}],\"mainJar\":{\"name\":\"com.mojang:minecraft:1.20.4:client\"}}"
+    let patch_json = "{\"uid\":\"net.fabricmc.fabric-loader\",\"version\":\"0.16.9\",\"mainClass\":\"net.fabricmc.loader.impl.launch.knot.KnotClient\",\"+tweakers\":[\"a.Tweak\"],\"+traits\":[\"FirstThreadOnMacOS\"],\"libraries\":[{\"name\":\"org.ow2.asm:asm:9.7.1\"},{\"name\":\"com.google.guava:guava:32.1.2-jre\"}]}"
+
+    let profile = launch_profile_new()
+    profile.apply_version_file(parse_version_file(base_json)?, .Linux, .X64)
+    profile.apply_version_file(parse_version_file(patch_json)?, .Linux, .X64)
+
+    assert profile.minecraft_version == "1.20.4"
+    assert profile.main_class == "net.fabricmc.loader.impl.launch.knot.KnotClient"
+    assert profile.assets_id() == "12"
+    assert profile.tweakers.len() == 2
+    assert profile.tweakers[0] == "b.Tweak"
+    assert profile.tweakers[1] == "a.Tweak"
+    assert profile.libraries.len() == 2
+    assert profile.libraries[0].version() == "9.7.1"
+    let files = profile.library_files(.Linux, .X64)
+    assert files.0.len() == 3
+    assert files.0[2].ends_with("minecraft-1.20.4-client.jar")
+}

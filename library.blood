@@ -1,0 +1,259 @@
+namespace bloodmc
+
+/// Download artifact metadata from Mojang/MultiMC `downloads.artifact` or `classifiers`.
+@derive(Eq, Show)
+pub struct DownloadInfo {
+    pub path: str,
+    pub url: str,
+    pub sha1: str,
+    pub size: i64,
+}
+
+/// Maps an `OpSys` to its native classifier string (e.g. `natives-linux` or `natives-windows-${arch}`).
+@derive(Eq, Show)
+pub struct NativeClassifier {
+    pub os: OpSys,
+    pub classifier: str,
+}
+
+/// MultiMC-compatible Minecraft library entry (Java JAR or native archive).
+pub struct Library {
+    pub raw_name: GradleSpecifier,
+    pub filename: str,
+    pub display_name: str,
+    pub repository_url: str,
+    pub absolute_url: str,
+    pub hint: str,
+    pub storage_prefix: str,
+    pub rules: Vec<Rule>,
+    pub is_native: bool,
+    pub native_classifiers: Vec<NativeClassifier>,
+    pub artifact: Option<DownloadInfo>,
+    pub classifier_downloads: Vec<(str, DownloadInfo)>,
+    pub extract_exclude: Vec<str>,
+}
+
+/// Creates a plain Java library from a Maven coordinate.
+pub fn library_from_name(name: str) -> Library {
+    Library {
+        raw_name: parse_gradle(name),
+        filename: "",
+        display_name: "",
+        repository_url: "",
+        absolute_url: "",
+        hint: "",
+        storage_prefix: "libraries/",
+        rules: Vec.new(),
+        is_native: false,
+        native_classifiers: Vec.new(),
+        artifact: .None,
+        classifier_downloads: Vec.new(),
+        extract_exclude: Vec.new(),
+    }
+}
+
+/// Looks up the native classifier string for `os`.
+pub fn Library.native_classifier_for(lib: Library, os: OpSys) -> Option<str> {
+    for entry in lib.native_classifiers {
+        if (entry.os == os) {
+            return .Some(entry.classifier.clone())
+        }
+    }
+    .None
+}
+
+/// Returns whether this library should be loaded locally instead of downloaded.
+pub fn Library.is_local(lib: Library) -> bool {
+    lib.hint == "local"
+}
+
+/// Returns whether this library should always be checked as stale.
+pub fn Library.is_always_stale(lib: Library) -> bool {
+    lib.hint == "always-stale"
+}
+
+/// Returns true if this library is active on `(host_os, host_arch)`.
+pub fn Library.is_active(lib: Library, host_os: OpSys, host_arch: Arch) -> bool {
+    let allowed = rules_allow(lib.rules, host_os, host_arch)
+    if (!allowed) {
+        return false
+    }
+    if (lib.is_native) {
+        lib.native_classifier_for(host_os).is_some()
+    } else {
+        true
+    }
+}
+
+/// Computes the Maven repository relative storage suffix for `os`.
+pub fn Library.storage_suffix(lib: Library, os: OpSys) -> str {
+    if (!lib.is_native) {
+        return lib.raw_name.to_path(lib.filename)
+    }
+    let cls = lib.native_classifier_for(os) ?? "INVALID"
+    lib.raw_name.with_classifier(cls).to_path(lib.filename)
+}
+
+/// Computes the file name for `os`.
+pub fn Library.file_name_for(lib: Library, os: OpSys) -> str {
+    if (!lib.filename.is_empty()) {
+        return lib.filename.clone()
+    }
+    if (!lib.is_native) {
+        return lib.raw_name.file_name()
+    }
+    let cls = lib.native_classifier_for(os) ?? "INVALID"
+    lib.raw_name.with_classifier(cls).file_name()
+}
+
+/// Computes the resolved on-disk library path, replacing `${arch}` with `arch_bits(arch)`.
+pub fn Library.resolved_path(lib: Library, os: OpSys, arch: Arch, override_dir: str = "") -> str {
+    let suffix = lib.storage_suffix(os)
+    let cooked = suffix.replace("$${arch}", arch_bits(arch))
+    if (lib.is_local() && !override_dir.is_empty()) {
+        let leaf = std.path.file_name(cooked) catch { NotFound => cooked.clone() }
+        return std.path.join(override_dir, leaf)
+    }
+    let prefix = if (lib.storage_prefix.is_empty()) { "libraries/" } else { lib.storage_prefix }
+    std.path.join(prefix, cooked)
+}
+
+/// Returns the Maven version string.
+pub fn Library.version(lib: Library) -> str {
+    lib.raw_name.version.clone()
+}
+
+/// Clones a `Library` value cleanly.
+pub fn Library.clone_lib(lib: Library) -> Library {
+    let rules_copy: Vec<Rule> = Vec.new()
+    for r in lib.rules {
+        rules_copy.push(Rule {
+            action: r.action,
+            has_os: r.has_os,
+            os_name: r.os_name,
+            os_arch: r.os_arch.clone(),
+            os_version: r.os_version.clone(),
+            has_features: r.has_features,
+            feature_demo: r.feature_demo,
+            feature_custom_res: r.feature_custom_res,
+            feature_unsupported: r.feature_unsupported,
+        })
+    }
+    let natives_copy: Vec<NativeClassifier> = Vec.new()
+    for nc in lib.native_classifiers {
+        natives_copy.push(NativeClassifier { os: nc.os, classifier: nc.classifier.clone() })
+    }
+    let cls_dl_copy: Vec<(str, DownloadInfo)> = Vec.new()
+    for pair in lib.classifier_downloads {
+        cls_dl_copy.push((
+            pair.0.clone(),
+            DownloadInfo { path: pair.1.path.clone(), url: pair.1.url.clone(), sha1: pair.1.sha1.clone(), size: pair.1.size },
+        ))
+    }
+    let excludes_copy: Vec<str> = Vec.new()
+    for e in lib.extract_exclude {
+        excludes_copy.push(e.clone())
+    }
+    let art_copy: Option<DownloadInfo> = if lib.artifact is .Some(a) {
+        .Some(DownloadInfo { path: a.path.clone(), url: a.url.clone(), sha1: a.sha1.clone(), size: a.size })
+    } else {
+        .None
+    }
+    Library {
+        raw_name: parse_gradle(lib.raw_name.serialize()),
+        filename: lib.filename.clone(),
+        display_name: lib.display_name.clone(),
+        repository_url: lib.repository_url.clone(),
+        absolute_url: lib.absolute_url.clone(),
+        hint: lib.hint.clone(),
+        storage_prefix: lib.storage_prefix.clone(),
+        rules: move rules_copy,
+        is_native: lib.is_native,
+        native_classifiers: move natives_copy,
+        artifact: move art_copy,
+        classifier_downloads: move cls_dl_copy,
+        extract_exclude: move excludes_copy,
+    }
+}
+
+fn parse_download_info(c: std.json.Cursor) -> DownloadInfo fails { std.json.Bad } {
+    DownloadInfo {
+        path: c.str_or("path", "")?,
+        url: c.str_or("url", "")?,
+        sha1: c.str_or("sha1", "")?,
+        size: c.i64_or("size", -1)?,
+    }
+}
+
+/// Parses a Mojang/MultiMC library JSON object using zero-DOM `std.json.Cursor`.
+pub fn parse_library_cursor(c: std.json.Cursor) -> Library fails { std.json.Bad } {
+    let name_s = c.str_or("name", "")?
+    let lib = library_from_name(name_s)
+    lib.repository_url = c.str_or("url", "")?
+    lib.absolute_url = c.str_or("MMC-absoluteUrl", "")?
+    lib.filename = c.str_or("MMC-filename", "")?
+    lib.display_name = c.str_or("MMC-displayname", "")?
+    lib.hint = c.str_or("MMC-hint", "")?
+
+    if c.opt_field("rules")? is .Some(rules_cur) {
+        lib.rules = parse_rules_cursor(rules_cur)?
+    }
+
+    if c.opt_field("natives")? is .Some(nat_cur) {
+        lib.is_native = true
+        let ncur = nat_cur
+        loop {
+            let .Some(f) = ncur.next_field()? else { break }
+            let k = std.text.from_utf8_slice(f.key_raw) catch { _ => continue }
+            let os = op_sys_from_str(k)
+            if (os != .Other) {
+                let cls = f.value.as_str()?
+                lib.native_classifiers.push(NativeClassifier { os, classifier: cls })
+            }
+        }
+    }
+
+    if c.opt_field("downloads")? is .Some(dl_cur) {
+        if dl_cur.opt_field("artifact")? is .Some(art_cur) {
+            lib.artifact = .Some(parse_download_info(art_cur)?)
+        }
+        if dl_cur.opt_field("classifiers")? is .Some(cls_cur) {
+            let cc = cls_cur
+            loop {
+                let .Some(f) = cc.next_field()? else { break }
+                let k = std.text.from_utf8_slice(f.key_raw) catch { _ => continue }
+                let info = parse_download_info(f.value)?
+                lib.classifier_downloads.push((k, info))
+            }
+        }
+    }
+
+    if c.opt_field("extract")? is .Some(ex_cur) {
+        if ex_cur.opt_field("exclude")? is .Some(excl_cur) {
+            let ec = excl_cur
+            loop {
+                let .Some(item) = ec.next_elem()? else { break }
+                lib.extract_exclude.push(item.as_str()?)
+            }
+        }
+    }
+
+    move lib
+}
+
+test "parse simple and native libraries" {
+    let simple = "{\"name\":\"com.google.code.gson:gson:2.10.1\",\"downloads\":{\"artifact\":{\"path\":\"com/google/code/gson/gson/2.10.1/gson-2.10.1.jar\",\"url\":\"https://libraries.minecraft.net/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar\",\"sha1\":\"abc\",\"size\":283367}}}"
+    let lib = parse_library_cursor(std.json.Cursor.new(std.bytes.of_str(simple)))?
+    assert lib.is_active(.Linux, .X64)
+    assert !lib.is_native
+    assert lib.resolved_path(.Linux, .X64) == "libraries/com/google/code/gson/gson/2.10.1/gson-2.10.1.jar"
+
+    let native_json = "{\"name\":\"org.lwjgl.lwjgl:lwjgl-platform:2.9.4\",\"natives\":{\"linux\":\"natives-linux\",\"windows\":\"natives-windows-$${arch}\"},\"rules\":[{\"action\":\"allow\"},{\"action\":\"disallow\",\"os\":{\"name\":\"osx\"}}]}"
+    let nlib = parse_library_cursor(std.json.Cursor.new(std.bytes.of_str(native_json)))?
+    assert nlib.is_native
+    assert nlib.is_active(.Linux, .X64)
+    assert nlib.is_active(.Windows, .X64)
+    assert !nlib.is_active(.OSX, .Arm64)
+    assert nlib.resolved_path(.Linux, .X64) == "libraries/org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-linux.jar"
+    assert nlib.resolved_path(.Windows, .X64) == "libraries/org/lwjgl/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-2.9.4-natives-windows-64.jar"
+}

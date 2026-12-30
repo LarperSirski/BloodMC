@@ -1,0 +1,122 @@
+namespace bloodmc
+
+/// Typed MultiMC-compatible settings definition supporting key aliases and default values.
+pub struct SettingDef {
+    pub id: str,
+    pub aliases: Vec<str>,
+    pub default_value: str,
+}
+
+/// Settings store backed by an `IniFile` with alias fallback and override gating.
+pub struct Settings {
+    pub file: IniFile,
+}
+
+/// Creates default global launcher settings matching MultiMC defaults + BloodMC theme.
+pub fn default_global_settings() -> Settings {
+    let f = ini_new()
+    f.set("InstanceDir", "instances")
+    f.set("CentralModsDir", "mods")
+    f.set("IconsDir", "icons")
+    f.set("MinMemAlloc", "512")
+    f.set("MaxMemAlloc", "4096")
+    f.set("PermGen", "128")
+    f.set("JvmArgs", "")
+    f.set("JavaPath", "java")
+    f.set("LaunchMaximized", "false")
+    f.set("MinecraftWinWidth", "854")
+    f.set("MinecraftWinHeight", "480")
+    f.set("ShowConsole", "false")
+    f.set("AutoCloseConsole", "false")
+    f.set("Theme", "bloodmc-crimson")
+    Settings { file: move f }
+}
+
+/// Wraps an existing `IniFile` as `Settings`.
+pub fn settings_from_ini(move file: IniFile) -> Settings {
+    Settings { file: move file }
+}
+
+/// Looks up the first matching key from `primary` or `aliases` inside `file`.
+pub fn get_aliased(file: IniFile, primary: str, aliases: Vec<str>, fallback: str) -> str {
+    if file.get_opt(primary) is .Some(v) {
+        return v
+    }
+    for alias in aliases {
+        if file.get_opt(alias) is .Some(v) {
+            return v
+        }
+    }
+    fallback.clone()
+}
+
+/// Resolves an `OverrideSetting`: reads `instance` when `gate_key` is true, else `global`.
+pub fn get_overridden(
+    instance: IniFile,
+    global: IniFile,
+    gate_key: str,
+    value_key: str,
+    fallback: str,
+) -> str {
+    if (instance.get_bool(gate_key, false)) {
+        if instance.get_opt(value_key) is .Some(v) {
+            return v
+        }
+    }
+    global.get(value_key, fallback)
+}
+
+/// Resolves an overridden integer setting.
+pub fn get_overridden_u64(
+    instance: IniFile,
+    global: IniFile,
+    gate_key: str,
+    value_key: str,
+    fallback: u64,
+) -> u64 {
+    let raw = get_overridden(instance, global, gate_key, value_key, "$fallback")
+    std.num.parse_u64(raw) catch { _ => fallback }
+}
+
+/// Resolves an overridden boolean setting.
+pub fn get_overridden_bool(
+    instance: IniFile,
+    global: IniFile,
+    gate_key: str,
+    value_key: str,
+    fallback: bool,
+) -> bool {
+    let raw = get_overridden(instance, global, gate_key, value_key, if (fallback) { "true" } else { "false" })
+    let lower = std.text.ascii_lower_str(raw)
+    if (lower == "true" || lower == "1" || lower == "yes") {
+        true
+    } else if (lower == "false" || lower == "0" || lower == "no") {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Resolves instance `OverrideCommands` / legacy alias `OverrideLaunchCmd`.
+pub fn instance_override_commands(instance: IniFile) -> bool {
+    let raw = get_aliased(instance, "OverrideCommands", ["OverrideLaunchCmd"], "false")
+    std.text.ascii_lower_str(raw) == "true"
+}
+
+/// Resolves instance `IntendedVersion` / legacy alias `MinecraftVersion`.
+pub fn instance_intended_version(instance: IniFile) -> str {
+    get_aliased(instance, "IntendedVersion", ["MinecraftVersion"], "")
+}
+
+test "override setting falls back to global when gate disabled" {
+    let global = ini_parse("MaxMemAlloc=4096\nJavaPath=/usr/bin/java\n")
+    let inst = ini_parse("OverrideMemory=false\nMaxMemAlloc=8192\nOverrideJavaLocation=true\nJavaPath=/opt/jdk21/bin/java\n")
+    assert get_overridden_u64(inst, global, "OverrideMemory", "MaxMemAlloc", 2048) == 4096
+    assert get_overridden(inst, global, "OverrideJavaLocation", "JavaPath", "java") == "/opt/jdk21/bin/java"
+}
+
+test "aliased keys match MultiMC legacy names" {
+    let inst = ini_parse("OverrideLaunchCmd=true\nMinecraftVersion=1.20.4\n")
+    assert instance_override_commands(inst)
+    assert instance_intended_version(inst) == "1.20.4"
+}

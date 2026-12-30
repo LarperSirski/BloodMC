@@ -1,0 +1,757 @@
+namespace bloodmc
+
+/// Writes a line to stdout.
+fn println_out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$s\n")?
+}
+
+/// Returns the default BloodMC instances root (`$BLOODMC_DIR/instances` or `~/.local/share/bloodmc/instances`).
+pub fn default_instances_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODMC_DIR") is .Some(d) {
+        if (!d.is_empty()) {
+            return std.path.join(d, "instances")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        if (!h.is_empty()) {
+            return std.path.join(std.path.join(h, ".local/share/bloodmc"), "instances")
+        }
+    }
+    "instances"
+}
+
+fn render_help(use_color: bool) -> str {
+    let p = palette()
+    let out = std.bytes.Bytes.with_capacity(512)
+    out.push_str(banner(use_color))
+    out.push_byte('\n')
+    out.push_str(heading("Commands", use_color))
+    out.push_byte('\n')
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc ui", p.ember, use_color))
+    out.push_str("                            Launch interactive Crimson TUI\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc accounts [list|add|login|use|rm]", p.ember, use_color))
+    out.push_str("  Manage MSA/offline accounts\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc mod-toggle ID FILE [DIR]", p.ember, use_color))
+    out.push_str("      Enable/disable a mod JAR\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc list [DIR]", p.ember, use_color))
+    out.push_str("                    List instances and groups\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc new ID [NAME] [MC_VER] [GRP]", p.ember, use_color))
+    out.push_str("  Create a MultiMC-compatible instance\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc info ID [DIR]", p.ember, use_color))
+    out.push_str("                 Show instance details, mods, and worlds\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc plan ID [PLAYER] [DIR]", p.ember, use_color))
+    out.push_str("        Build fast JVM + game launch plan\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc fetch ID [--no-assets] [DIR]", p.ember, use_color))
+    out.push_str("  Download & SHA-1 verify client, libs, assets\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc play ID [PLAYER] [DIR]", p.ember, use_color))
+    out.push_str("        Fetch missing files and launch Minecraft (offline)\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc versions [FILTER]", p.ember, use_color))
+    out.push_str("             List official Mojang releases\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc mods ID [DIR]", p.ember, use_color))
+    out.push_str("                 List enabled and disabled mods\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc worlds ID [DIR]", p.ember, use_color))
+    out.push_str("               List singleplayer saves\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc java", p.ember, use_color))
+    out.push_str("                          Discover installed Java runtimes\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc theme", p.ember, use_color))
+    out.push_str("                         Show the BloodMC crimson theme palette\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc bench [N]", p.ember, use_color))
+    out.push_str("                     Benchmark zero-regex parsers\n")
+    out.push_str("  ")
+    out.push_str(paint_bold("bloodmc version", p.ember, use_color))
+    out.push_str("                       Show BloodMC version\n")
+    out.to_str() catch { _ => "BloodMC v0.1.0\n" }
+}
+
+/// Runs the core zero-regex parser benchmark (Version, JavaVersion, GradleSpecifier, INI, Rule, Library).
+pub fn run_bench(iterations: u64) -> str needs { std.sys.Clock } {
+    let iters = if (iterations == 0) { 10000 } else { iterations }
+    let ini_sample = "InstanceType=OneSix\nname=BloodMC \\#Speed\nIntendedVersion=1.21.4\nOverrideMemory=true\nMinMemAlloc=1024\nMaxMemAlloc=6144\n"
+    let lib_sample = "{\"name\":\"org.lwjgl.lwjgl:lwjgl-platform:2.9.4\",\"natives\":{\"linux\":\"natives-linux\",\"windows\":\"natives-windows-$${arch}\"},\"rules\":[{\"action\":\"allow\"},{\"action\":\"disallow\",\"os\":{\"name\":\"osx\"}}]}"
+
+    let t0 = std.sys.Clock.now()
+    let acc: u64 = 0
+    loop (i: u64 = 0) {
+        if (i >= iters) { break }
+        let v = cmp_version(parse_version("1.20.4"), parse_version("1.21.4"))
+        if (v == .Less) { acc += 1 }
+        let jv = parse_java_version("1.8.0_402")
+        if (jv.major == 8) { acc += 1 }
+        let g = parse_gradle("org.gradle.test.classifiers:service:1.0:jdk15@jar.pack.xz")
+        if (g.valid) { acc += 1 }
+        let ini = ini_parse(ini_sample)
+        if (ini.len() == 6) { acc += 1 }
+        continue(i + 1)
+    }
+    let t1 = std.sys.Clock.now()
+
+    let json_iters = iters / 4
+    let t2 = std.sys.Clock.now()
+    let jacc: u64 = 0
+    loop (i: u64 = 0) {
+        if (i >= json_iters) { break }
+        let lib = parse_library_cursor(std.json.Cursor.new(std.bytes.of_str(lib_sample))) catch { _ => continue(i + 1) }
+        if (lib.is_active(.Linux, .X64)) { jacc += 1 }
+        continue(i + 1)
+    }
+    let t3 = std.sys.Clock.now()
+
+    let core_us = (t1 - t0) / 1000
+    let json_us = (t3 - t2) / 1000
+    "iterations=$iters core_ops=${acc} core_us=${core_us} json_iters=${json_iters} json_ok=${jacc} json_us=${json_us}"
+}
+
+fn cmd_list(dir: str, use_color: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let p = palette()
+    println_out(heading("Instances ($dir)", use_color))?
+    let list = scan_instances(dir)?
+    if (list.is_empty()) {
+        println_out(paint("  (no instances found — run `bloodmc new <id> [name] [mc_ver]`)", p.muted, use_color))?
+        return 0
+    }
+    for inst in list {
+        let grp_badge = if (!inst.group.is_empty()) {
+            let g = inst.group
+            paint(" [$g]", p.ember, use_color)
+        } else {
+            ""
+        }
+        let ver = if (!inst.mc_version.is_empty()) { inst.mc_version } else { "?" }
+        let id_col = paint_bold(inst.id, p.scarlet, use_color)
+        let ver_col = paint("MC $ver", p.rose, use_color)
+        let name_col = paint(inst.name, p.text, use_color)
+        println_out("  $id_col  $name_col  ($ver_col)$grp_badge")?
+    }
+    0
+}
+
+fn cmd_info(id: str, dir: str, use_color: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let p = palette()
+    let inst_dir = std.path.join(dir, id)
+    if (!std.sys.Fs.exists(inst_dir)?) {
+        println_out(paint("error: instance '$id' not found in $dir", p.danger, use_color))?
+        return 1
+    }
+    let inst = load_instance(inst_dir, id)?
+    let mods = scan_mods(inst_dir)?
+    let worlds = scan_worlds(inst_dir)?
+    println_out(heading(inst.name, use_color))?
+    println_out(kv("id", inst.id, use_color))?
+    println_out(kv("path", inst.path, use_color))?
+    println_out(kv("minecraft", inst.mc_version, use_color))?
+    println_out(kv("recommended java", "${recommended_java_major(inst.mc_version)}", use_color))?
+    println_out(kv("mods", "${mods.len()}", use_color))?
+    println_out(kv("worlds", "${worlds.len()}", use_color))?
+    0
+}
+
+fn cmd_mods(id: str, dir: str, use_color: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = palette()
+    let inst_dir = std.path.join(dir, id)
+    let mods = scan_mods(inst_dir)?
+    println_out(heading("Mods for $id (${mods.len()})", use_color))?
+    for m in mods {
+        let state = if (m.enabled) {
+            paint("ON ", p.success, use_color)
+        } else {
+            paint("OFF", p.muted, use_color)
+        }
+        println_out("  [$state] ${m.display_name}")?
+    }
+    0
+}
+
+fn cmd_worlds(id: str, dir: str, use_color: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let p = palette()
+    let inst_dir = std.path.join(dir, id)
+    let worlds = scan_worlds(inst_dir)?
+    println_out(heading("Worlds for $id (${worlds.len()})", use_color))?
+    for w in worlds {
+        let tag = if (w.has_level_dat) {
+            paint("ready", p.success, use_color)
+        } else {
+            paint("incomplete", p.warn, use_color)
+        }
+        println_out("  ${w.folder_name}  ($tag)")?
+    }
+    0
+}
+
+fn resolve_plan_for_instance(
+    inst: InstanceInfo,
+    dir: str,
+    player: str,
+    host_os: OpSys,
+    host_arch: Arch,
+) -> (LaunchPlan, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let paths = launcher_paths_from_instances_dir(dir)
+    let global = default_global_settings().file
+    let ver_json_path = paths.version_json_path(inst.mc_version)
+    let req_java = recommended_java_major(inst.mc_version)
+    let profile = launch_profile_new()
+    profile.minecraft_version = inst.mc_version.clone()
+    let has_client_jar = false
+    let client_jar = paths.client_jar_path(inst.mc_version)
+
+    if (std.sys.Fs.exists(ver_json_path)?) {
+        let text = std.sys.Fs.read_text(ver_json_path)?
+        let mv = parse_mojang_version(text) catch {
+            _ => MojangVersion {
+                id: "",
+                ver_type: "",
+                main_class: "",
+                java_major: 0,
+                minecraft_arguments: "",
+                game_args: Vec.new(),
+                jvm_args: Vec.new(),
+                asset_index: .None,
+                client_download: .None,
+                libraries: Vec.new(),
+            },
+        }
+        if (!mv.id.is_empty()) {
+            profile = mojang_to_launch_profile(mv, host_os, host_arch, paths.libraries_dir, false)
+            if (mv.java_major > 0) {
+                req_java = mv.java_major
+            }
+            has_client_jar = true
+        }
+    }
+
+    let loader = instance_loader_name(inst.path)
+    if (loader == "Fabric" || loader == "Quilt") {
+        let lp_path = loader_profile_cache_path(paths, loader, inst.mc_version)
+        if (std.sys.Fs.exists(lp_path)?) {
+            let lp_text = std.sys.Fs.read_text(lp_path)?
+            let lp = parse_loader_profile(lp_text, loader, inst.mc_version) catch {
+                _ => LoaderProfile { loader_name: "", mc_version: "", loader_version: "", main_class: "", libraries: Vec.new() },
+            }
+            if (!lp.main_class.is_empty()) {
+                apply_loader_to_profile(mut profile, lp, host_os, host_arch, paths.libraries_dir)
+            }
+        }
+    }
+
+    let paths = launcher_paths_from_instances_dir(dir)
+    let accounts_path = std.path.join(paths.root, "accounts.json")
+    let accts = load_accounts(accounts_path)
+    let active_acct = if accts.active_account() is .Some(a) {
+        if (a.player_name == player || player == "Player") {
+            a.clone_account()
+        } else {
+            offline_account(player)
+        }
+    } else {
+        offline_account(player)
+    }
+
+    let java_ver = parse_java_version("${req_java}.0.0")
+    let plan = build_launch_plan(
+        inst,
+        global,
+        profile,
+        active_acct,
+        instance_game_root(inst.path)?,
+        paths.assets_dir,
+        std.path.join(inst.path, "natives"),
+        java_ver,
+        host_os,
+        host_arch,
+    )
+    if (has_client_jar) {
+        let sep = classpath_sep(host_os)
+        if (plan.classpath.is_empty()) {
+            plan.classpath = client_jar
+        } else {
+            plan.classpath = "${plan.classpath}$sep$client_jar"
+        }
+    }
+    (move plan, req_java)
+}
+
+fn cmd_plan(id: str, player: str, dir: str, use_color: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let p = palette()
+    let inst_dir = std.path.join(dir, id)
+    if (!std.sys.Fs.exists(inst_dir)?) {
+        println_out(paint("error: instance '$id' not found in $dir", p.danger, use_color))?
+        return 1
+    }
+    let inst = load_instance(inst_dir, id)?
+    let host_os = current_os()
+    let host_arch = current_arch()
+    let built = resolve_plan_for_instance(inst, dir, player, host_os, host_arch)?
+    let plan = built.0
+    println_out(heading("Launch Plan ($id)", use_color))?
+    println_out(kv("platform", "${op_sys_to_str(host_os)}/${arch_bits(host_arch)}", use_color))?
+    println_out(kv("java", plan.java_path, use_color))?
+    println_out(kv("recommended java", "${built.1}", use_color))?
+    println_out(kv("cwd", plan.cwd, use_color))?
+    println_out(kv("mainClass", plan.main_class, use_color))?
+    println_out(kv("jvm flags", "${plan.jvm_args.len()}", use_color))?
+    println_out(kv("classpath", if (plan.classpath.is_empty()) { "(empty — run `bloodmc fetch $id`)" } else { "${plan.classpath.split(classpath_sep(host_os)).len()} entries" }, use_color))?
+    println_out(kv("game args", std.text.join(plan.game_args, " "), use_color))?
+    0
+}
+
+fn cmd_versions(filter: str, dir: str, use_color: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = palette()
+    let paths = launcher_paths_from_instances_dir(dir)
+    let manifest_path = paths.manifest_path()
+    let _ = download_file_verified(MOJANG_MANIFEST_URL, manifest_path, "", -1, false)?
+    let text = std.sys.Fs.read_text(manifest_path)?
+    let manifest = parse_version_manifest(text)?
+    println_out(heading("Mojang Versions (latest release: ${manifest.latest_release})", use_color))?
+    let shown: u64 = 0
+    for v in manifest.versions {
+        let want = if (filter.is_empty()) {
+            v.ver_type == "release"
+        } else {
+            v.id.contains(filter) || v.ver_type == filter
+        }
+        if (!want) { continue }
+        println_out("  ${v.id}  (${v.ver_type})")?
+        shown += 1
+        if (shown >= 25) { break }
+    }
+    if (shown == 0) {
+        println_out(paint("  (no versions matched '$filter')", p.muted, use_color))?
+    }
+    0
+}
+
+fn cmd_fetch(id: str, dir: str, with_assets: bool, use_color: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = palette()
+    let inst_dir = std.path.join(dir, id)
+    if (!std.sys.Fs.exists(inst_dir)?) {
+        println_out(paint("error: instance '$id' not found in $dir", p.danger, use_color))?
+        return 1
+    }
+    let inst = load_instance(inst_dir, id)?
+    let paths = launcher_paths_from_instances_dir(dir)
+    let natives_dir = std.path.join(inst_dir, "natives")
+    println_out(heading("Fetching ${inst.name} (MC ${inst.mc_version})", use_color))?
+    let mv = ensure_mojang_version(paths, inst.mc_version, false)?
+    let summary = fetch_version_artifacts(paths, mv, natives_dir, current_os(), current_arch(), with_assets, true)?
+    let loader = instance_loader_name(inst_dir)
+    if (loader == "Fabric" || loader == "Quilt") {
+        let lp = ensure_loader_profile(paths, loader, inst.mc_version)?
+        let ldl = fetch_loader_libraries(paths, lp, current_os(), current_arch(), false)?
+        println_out(kv("loader", "$loader (${lp.loader_version}, $ldl libs downloaded)", use_color))?
+    }
+    println_out(kv("client", if (summary.client_downloaded) { "downloaded" } else { "cached" }, use_color))?
+    println_out(kv("libraries", "${summary.libs_downloaded} downloaded, ${summary.libs_cached} cached", use_color))?
+    println_out(kv("natives extracted", "${summary.natives_extracted}", use_color))?
+    if (with_assets) {
+        println_out(kv("assets", "${summary.assets_downloaded} downloaded, ${summary.assets_cached} cached", use_color))?
+    } else {
+        println_out(kv("assets", "skipped (--no-assets)", use_color))?
+    }
+    0
+}
+
+fn cmd_play(id: str, player: str, dir: str, with_assets: bool, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let t_start = std.sys.Clock.now()
+    let p = palette()
+    let inst_dir = std.path.join(dir, id)
+    if (!std.sys.Fs.exists(inst_dir)?) {
+        println_out(paint("error: instance '$id' not found in $dir", p.danger, use_color))?
+        return 1
+    }
+    let inst = load_instance(inst_dir, id)?
+    let paths = launcher_paths_from_instances_dir(dir)
+    let natives_dir = std.path.join(inst_dir, "natives")
+    let host_os = current_os()
+    let host_arch = current_arch()
+
+    let accounts_path = std.path.join(paths.root, "accounts.json")
+    let accts = load_accounts(accounts_path)
+    let use_msa = false
+    if accts.active_account() is .Some(a) {
+        if (a.account_type == "MSA" && (player == "Player" || a.player_name == player)) {
+            use_msa = true
+            if (!a.refresh_token.expose().is_empty() && !a.client_id.is_empty()) {
+                let rt = a.refresh_token.expose().to_owned()
+                let refreshed = msa_refresh_account(a.client_id, rt, paths.meta_dir) catch {
+                    _ => a.clone_account()
+                }
+                accts.upsert_msa(refreshed)
+                save_accounts(accts, accounts_path)?
+            }
+        }
+    }
+    if (!use_msa) {
+        println_out(paint("note: offline mode uses token '0' (not valid Microsoft authentication)", p.warn, use_color))?
+    }
+    println_out(heading("Preparing ${inst.name} (MC ${inst.mc_version})", use_color))?
+    let mv = ensure_mojang_version(paths, inst.mc_version, false)?
+    let summary = fetch_version_artifacts(paths, mv, natives_dir, host_os, host_arch, with_assets, true, true)?
+    let loader = instance_loader_name(inst_dir)
+    if (loader == "Fabric" || loader == "Quilt") {
+        let lp = ensure_loader_profile(paths, loader, inst.mc_version)?
+        let _ = fetch_loader_libraries(paths, lp, host_os, host_arch, true)?
+        println_out(kv("loader", "$loader (${lp.loader_version})", use_color))?
+    }
+    println_out(kv("ready", "libs=${summary.libs_downloaded + summary.libs_cached} natives=${summary.natives_extracted}", use_color))?
+
+    let built = resolve_plan_for_instance(inst, dir, player, host_os, host_arch)?
+    let plan = built.0
+    let req_java = built.1
+
+    let java_bin = plan.java_path.clone()
+    let java_ver_str = ""
+    if (java_bin == "java") {
+        let javas = discover_javas()
+        if pick_java(javas, req_java) is .Some(j) {
+            java_bin = j.path.clone()
+            java_ver_str = j.version.raw.clone()
+            if (j.version.major < req_java.to_i64()) {
+                println_out(paint("warning: found Java ${j.version.raw}, but MC ${inst.mc_version} recommends Java $req_java+", p.warn, use_color))?
+            }
+        }
+    }
+
+    let t_ready = std.sys.Clock.now()
+    let prep_ms = (t_ready - t_start) / 1000000
+    println_out(kv("prep time", "${prep_ms} ms", use_color))?
+    println_out(kv("java", if (java_ver_str.is_empty()) { java_bin.clone() } else { "$java_bin ($java_ver_str)" }, use_color))?
+    println_out(kv("cwd", plan.cwd, use_color))?
+    println_out(kv("mainClass", plan.main_class, use_color))?
+
+    std.sys.Fs.make_dir_all(plan.cwd)?
+    let cmd = std.sys.command(java_bin)
+    cmd.cwd = plan.cwd.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    for a in plan.argv() {
+        cmd.args.push(a.clone())
+    }
+    let out = std.sys.Process.run_status(cmd)?
+    let t_end = std.sys.Clock.now()
+    let play_s = (t_end - t_ready) / 1000000000
+    println_out(kv("session", "${play_s}s (prep: ${prep_ms} ms)", use_color))?
+    match out.status {
+        .Code { code } => code,
+        .Signal { number } => if (number <= 127) { 128 + number } else { 1 },
+        .Unknown => 1,
+    }
+}
+
+/// Resolves `path` against `work_dir` when `path` is relative and `work_dir` is non-empty.
+fn resolve_abs(work_dir: str, path: str) -> str {
+    if (work_dir.is_empty()) {
+        return path.clone()
+    }
+    if (std.path.is_abs_in(std.path.host_flavor(), path)) {
+        return path.clone()
+    }
+    std.path.normalize(std.path.join(work_dir, path))
+}
+
+/// Runs the BloodMC CLI with explicit `args` (easy to test with `Stdio.Capture`).
+pub fn run_cli(args: Vec<str>, use_color: bool, work_dir: str = "") -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let p = palette()
+    let cmd = if (args.len() > 0) { args[0] } else { "help" }
+    let base_dir = resolve_abs(work_dir, default_instances_dir())
+    try {
+        match cmd {
+            "version" | "--version" | "-v" => {
+                println_out(paint_bold("BloodMC 0.1.0", p.scarlet, use_color))?
+                0
+            },
+            "theme" => {
+                std.sys.Stdio.write_out(render_palette(use_color))?
+                0
+            },
+            "banner" => {
+                std.sys.Stdio.write_out(banner(use_color))?
+                0
+            },
+            "ui" | "tui" => {
+                let dir = if (args.len() > 1) { resolve_abs(work_dir, args[1]) } else { base_dir.clone() }
+                run_tui(dir, use_color)?
+            },
+            "accounts" => {
+                let paths = launcher_paths_from_instances_dir(base_dir)
+                let accounts_path = std.path.join(paths.root, "accounts.json")
+                let sub = if (args.len() > 1) { args[1] } else { "list" }
+                let list = load_accounts(accounts_path)
+                match sub {
+                    "login" => {
+                        let cid = if (args.len() > 2) {
+                            args[2].clone()
+                        } else {
+                            std.sys.Env.var("BLOODMC_MSA_CLIENT_ID") ?? ""
+                        }
+                        if (cid.is_empty()) {
+                            println_out(paint("usage: bloodmc accounts login <AZURE_CLIENT_ID>  (or set BLOODMC_MSA_CLIENT_ID)", p.danger, use_color))?
+                            return 2
+                        }
+                        let acct = msa_login_device_code(cid, paths.meta_dir, use_color)?
+                        list.upsert_msa(acct)
+                        save_accounts(list, accounts_path)?
+                        println_out("signed in as ${acct.player_name} (MSA, active)")?
+                        0
+                    },
+                    "add" => {
+                        if (args.len() < 3) {
+                            println_out(paint("usage: bloodmc accounts add NAME", p.danger, use_color))?
+                            return 2
+                        }
+                        list.add_offline(args[2])
+                        save_accounts(list, accounts_path)?
+                        println_out("added offline account '${args[2]}' (active)")?
+                        0
+                    },
+                    "use" => {
+                        if (args.len() < 3) {
+                            println_out(paint("usage: bloodmc accounts use NAME", p.danger, use_color))?
+                            return 2
+                        }
+                        if (list.set_active(args[2])) {
+                            save_accounts(list, accounts_path)?
+                            println_out("active account: ${args[2]}")?
+                            0
+                        } else {
+                            println_out(paint("error: account '${args[2]}' not found", p.danger, use_color))?
+                            1
+                        }
+                    },
+                    "rm" | "remove" => {
+                        if (args.len() < 3) {
+                            println_out(paint("usage: bloodmc accounts rm NAME", p.danger, use_color))?
+                            return 2
+                        }
+                        if (list.remove(args[2])) {
+                            save_accounts(list, accounts_path)?
+                            println_out("removed account '${args[2]}'")?
+                            0
+                        } else {
+                            println_out(paint("error: account '${args[2]}' not found", p.danger, use_color))?
+                            1
+                        }
+                    },
+                    _ => {
+                        println_out(heading("Accounts (offline mode)", use_color))?
+                        if (list.accounts.is_empty()) {
+                            println_out(paint("  (no saved accounts — run `bloodmc accounts add NAME`)", p.muted, use_color))?
+                        } else {
+                            for a in list.accounts {
+                                let mark = if (a.active) { paint("*", p.success, use_color) } else { " " }
+                                println_out("  $mark ${a.player_name}  (${a.account_type})")?
+                            }
+                        }
+                        0
+                    },
+                }
+            },
+            "mod-toggle" => {
+                if (args.len() < 3) {
+                    println_out(paint("usage: bloodmc mod-toggle ID FILE [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let dir = if (args.len() > 3) { resolve_abs(work_dir, args[3]) } else { base_dir.clone() }
+                let inst_dir = std.path.join(dir, args[1])
+                let now_on = toggle_mod(inst_dir, args[2])?
+                let state = if (now_on) { "ON" } else { "OFF" }
+                println_out("mod ${args[2]} -> $state")?
+                0
+            },
+            "list" | "ls" => {
+                let dir = if (args.len() > 1) { args[1].clone() } else { base_dir.clone() }
+                cmd_list(dir, use_color)?
+            },
+            "new" => {
+                if (args.len() < 2) {
+                    println_out(paint("usage: bloodmc new ID [NAME] [MC_VER] [GROUP] [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let id = args[1].clone()
+                let name = if (args.len() > 2) { args[2].clone() } else { id.clone() }
+                let mc_ver = if (args.len() > 3) { args[3].clone() } else { "1.21.4" }
+                let group = if (args.len() > 4) { args[4].clone() } else { "" }
+                let dir = if (args.len() > 5) { args[5].clone() } else { base_dir.clone() }
+                let inst = create_instance(dir, id, name, mc_ver, group)?
+                let ok = paint_bold("created", p.crimson, use_color)
+                println_out("$ok ${inst.id} (${inst.name}, MC ${inst.mc_version}) at ${inst.path}")?
+                0
+            },
+            "info" => {
+                if (args.len() < 2) {
+                    println_out(paint("usage: bloodmc info ID [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let dir = if (args.len() > 2) { args[2].clone() } else { base_dir.clone() }
+                cmd_info(args[1], dir, use_color)?
+            },
+            "mods" => {
+                if (args.len() < 2) {
+                    println_out(paint("usage: bloodmc mods ID [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let dir = if (args.len() > 2) { args[2].clone() } else { base_dir.clone() }
+                cmd_mods(args[1], dir, use_color)?
+            },
+            "worlds" => {
+                if (args.len() < 2) {
+                    println_out(paint("usage: bloodmc worlds ID [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let dir = if (args.len() > 2) { args[2].clone() } else { base_dir.clone() }
+                cmd_worlds(args[1], dir, use_color)?
+            },
+            "plan" => {
+                if (args.len() < 2) {
+                    println_out(paint("usage: bloodmc plan ID [PLAYER] [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let player = if (args.len() > 2) { args[2].clone() } else { "Player" }
+                let dir = if (args.len() > 3) { resolve_abs(work_dir, args[3]) } else { base_dir.clone() }
+                cmd_plan(args[1], player, dir, use_color)?
+            },
+            "versions" => {
+                let filter = if (args.len() > 1) { args[1].clone() } else { "" }
+                let dir = if (args.len() > 2) { args[2].clone() } else { base_dir.clone() }
+                cmd_versions(filter, dir, use_color)?
+            },
+            "fetch" => {
+                if (args.len() < 2) {
+                    println_out(paint("usage: bloodmc fetch ID [--no-assets] [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let with_assets = true
+                let dir = base_dir.clone()
+                if (args.len() > 2) {
+                    if (args[2] == "--no-assets") {
+                        with_assets = false
+                        if (args.len() > 3) { dir = args[3].clone() }
+                    } else {
+                        dir = args[2].clone()
+                    }
+                }
+                cmd_fetch(args[1], dir, with_assets, use_color)?
+            },
+            "play" => {
+                if (args.len() < 2) {
+                    println_out(paint("usage: bloodmc play ID [PLAYER] [--no-assets] [DIR]", p.danger, use_color))?
+                    return 2
+                }
+                let player = if (args.len() > 2 && args[2] != "--no-assets") { args[2].clone() } else { "Player" }
+                let with_assets = true
+                let dir = base_dir.clone()
+                loop (i: u64 = 2) {
+                    if (i >= args.len()) { break }
+                    if (args[i] == "--no-assets") {
+                        with_assets = false
+                    } else if (i >= 3) {
+                        dir = resolve_abs(work_dir, args[i])
+                    }
+                    continue(i + 1)
+                }
+                cmd_play(args[1], player, dir, with_assets, use_color)?
+            },
+            "java" => {
+                println_out(heading("Discovered Java Runtimes", use_color))?
+                let javas = discover_javas()
+                if (javas.is_empty()) {
+                    println_out(paint("  (no Java runtimes found on JAVA_HOME, PATH, or standard JVM folders)", p.muted, use_color))?
+                } else {
+                    for j in javas {
+                        println_out("  ${j.version.raw}  (${j.arch})  ${j.path}")?
+                    }
+                }
+                0
+            },
+            "bench" => {
+                let iters = if (args.len() > 1) {
+                    std.num.parse_u64(args[1]) catch { _ => 10000 }
+                } else {
+                    10000
+                }
+                let stats = run_bench(iters)
+                println_out(heading("BloodMC Parser Benchmark", use_color))?
+                println_out("  $stats")?
+                0
+            },
+            _ => {
+                std.sys.Stdio.write_out(render_help(use_color))?
+                0
+            },
+        }
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("error: malformed input")
+            1
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("error: invalid JSON")
+            1
+        },
+    }
+}
+
+fn get_host_cwd() -> str needs { std.sys.Env, std.sys.Process } {
+    let cmd = if (std.sys.host_is_windows()) {
+        let c = std.sys.command("cmd.exe")
+        c.args.push("/d")
+        c.args.push("/c")
+        c.args.push("cd")
+        c
+    } else {
+        std.sys.command("pwd")
+    }
+    let out = std.sys.Process.run(cmd) catch { _ => return "" }
+    out.stdout.trim()
+}
+
+/// Program entry point.
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let cwd = get_host_cwd()
+    if (args.is_empty()) {
+        return run_tui(resolve_abs(cwd, default_instances_dir()), color_enabled()) catch {
+            _ => 1,
+        }
+    }
+    run_cli(args, color_enabled(), cwd)
+}
+
+test "cli creates, lists, and plans an instance via MemFs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Process.Test, std.sys.Env.Empty } {
+        assert run_cli(["new", "blood-pack", "Blood Pack", "1.21.4", "Favorites", "/b/instances"], false) == 0
+        assert run_cli(["list", "/b/instances"], false) == 0
+        assert run_cli(["plan", "blood-pack", "Alex", "/b/instances"], false) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("blood-pack")
+        assert out.contains("Favorites")
+        assert out.contains("Alex")
+        assert out.contains("1.21.4")
+    }
+}
+
+test "cli theme command prints crimson palette" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Process.Test, std.sys.Env.Empty } {
+        assert run_cli(["theme"], false) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("#c4182c")
+        assert out.contains("#eb3044")
+    }
+}

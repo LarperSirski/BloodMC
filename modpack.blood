@@ -1,0 +1,164 @@
+namespace bloodmc
+
+/// Single downloadable file entry inside `modrinth.index.json`.
+@derive(Eq, Show)
+pub struct MrpackFile {
+    pub path: str,
+    pub url: str,
+    pub sha1: str,
+    pub size: i64,
+}
+
+/// Parsed `modrinth.index.json` metadata from a `.mrpack` archive.
+pub struct MrpackIndex {
+    pub name: str,
+    pub mc_version: str,
+    pub loader_name: str,
+    pub loader_version: str,
+    pub files: Vec<MrpackFile>,
+}
+
+/// Parses `modrinth.index.json` via zero-DOM `std.json.Cursor`.
+pub fn parse_mrpack_index(src: str) -> MrpackIndex fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    let name = root.str_or("name", "Modpack")?
+    let mc_version = "1.21.4"
+    let loader_name = "Vanilla"
+    let loader_version = ""
+
+    if root.opt_field("dependencies")? is .Some(dc) {
+        mc_version = dc.str_or("minecraft", "1.21.4")?
+        if dc.opt_str("fabric-loader")? is .Some(fv) {
+            loader_name = "Fabric"
+            loader_version = fv
+        } else if dc.opt_str("quilt-loader")? is .Some(qv) {
+            loader_name = "Quilt"
+            loader_version = qv
+        } else if dc.opt_str("neoforge")? is .Some(nv) {
+            loader_name = "NeoForge"
+            loader_version = nv
+        } else if dc.opt_str("forge")? is .Some(fv2) {
+            loader_name = "Forge"
+            loader_version = fv2
+        }
+    }
+
+    let files: Vec<MrpackFile> = Vec.new()
+    if root.opt_field("files")? is .Some(fc) {
+        let cur = fc
+        loop {
+            let .Some(item) = cur.next_elem()? else { break }
+            let path = item.str_or("path", "")?
+            let size = item.i64_or("fileSize", -1)?
+            let sha1 = ""
+            if item.opt_field("hashes")? is .Some(hc) {
+                sha1 = hc.str_or("sha1", "")?
+            }
+            let url = ""
+            if item.opt_field("downloads")? is .Some(dwc) {
+                let dcur = dwc
+                if dcur.next_elem()? is .Some(first_url) {
+                    url = first_url.as_str()?
+                }
+            }
+            if (!path.is_empty() && !url.is_empty() && is_safe_archive_entry(path)) {
+                files.push(MrpackFile { path, url, sha1, size })
+            }
+        }
+    }
+
+    MrpackIndex {
+        name,
+        mc_version,
+        loader_name,
+        loader_version,
+        files: move files,
+    }
+}
+
+/// Builds a Modrinth search URL specifically for modpacks.
+pub fn modrinth_modpack_search_url(query: str, limit: u64 = 8) -> str {
+    let facets = "[[\"project_type:modpack\"]]"
+    "https://api.modrinth.com/v2/search?query=${url_encode(query)}&limit=$limit&facets=${url_encode(facets)}"
+}
+
+/// Searches Modrinth for modpacks.
+pub fn modrinth_search_modpacks(query: str) -> Vec<ModrinthHit> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let url = modrinth_modpack_search_url(query, 8)
+    let body = modrinth_get_json(url)?
+    parse_modrinth_search(body)?
+}
+
+/// Downloads and installs a Modrinth `.mrpack` modpack into a new instance directory.
+pub fn modrinth_install_modpack(
+    project_id: str,
+    instances_dir: str,
+    existing: Vec<InstanceInfo>,
+    use_color: bool,
+) -> (InstanceInfo, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = palette()
+    let ver_url = "https://api.modrinth.com/v2/project/$project_id/version"
+    let ver_body = modrinth_get_json(ver_url)?
+    let .Some(mrpack_file) = parse_modrinth_latest_file(ver_body)? else {
+        fail io_err("No modpack file found on Modrinth")
+    }
+
+    let paths = launcher_paths_from_instances_dir(instances_dir)
+    let tmp_dir = std.path.join(paths.meta_dir, "tmp_mrpack")
+    std.sys.Fs.make_dir_all(tmp_dir)?
+    let mrpack_path = std.path.join(tmp_dir, mrpack_file.filename)
+    let _ = download_file_verified(mrpack_file.url, mrpack_path, mrpack_file.sha1, mrpack_file.size, false, false)?
+
+    let extract_dir = std.path.join(tmp_dir, "extracted")
+    std.sys.Fs.make_dir_all(extract_dir)?
+    let _ = extract_native_jar(mrpack_path, extract_dir, Vec.new())?
+
+    let idx_path = std.path.join(extract_dir, "modrinth.index.json")
+    let idx_text = std.sys.Fs.read_text(idx_path)?
+    let idx = parse_mrpack_index(idx_text)?
+
+    let id = generate_instance_id(idx.name, existing)
+    let inst = create_instance(instances_dir, id, idx.name, idx.mc_version, "Modpacks")?
+    let loader_uid = match idx.loader_name {
+        "Fabric" => "net.fabricmc.fabric-loader",
+        "Quilt" => "org.quiltmc.quilt-loader",
+        "Forge" => "net.minecraftforge",
+        "NeoForge" => "net.neoforged",
+        _ => "",
+    }
+    save_instance_loader(inst.path, idx.mc_version, loader_uid, idx.loader_name)?
+
+    let game_root = instance_game_root(inst.path)?
+    let n = idx.files.len()
+    let downloaded: u64 = 0
+    println_out(paint("  Downloading $n modpack files for ${idx.name}...", p.muted, use_color))?
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let f = idx.files[i]
+        let dest = std.path.join(game_root, f.path)
+        let dl = download_file_verified(f.url, dest, f.sha1, f.size, false, false)?
+        if (dl) {
+            downloaded += 1
+        }
+        if (((i + 1) % 10 == 0) || (i + 1 == n)) {
+            std.sys.Stdio.write_out(render_progress_bar("pack", i + 1, n, downloaded, (i + 1) - downloaded))?
+        }
+        continue(i + 1)
+    }
+    if (n > 0) {
+        std.sys.Stdio.write_out("\n")?
+    }
+
+    (move inst, downloaded)
+}
+
+test "parse modrinth.index.json" {
+    let raw = "{\"name\":\"Fabulously Optimized\",\"dependencies\":{\"minecraft\":\"1.21.4\",\"fabric-loader\":\"0.16.9\"},\"files\":[{\"path\":\"mods/sodium.jar\",\"hashes\":{\"sha1\":\"abc\"},\"downloads\":[\"https://example.invalid/sodium.jar\"],\"fileSize\":1234},{\"path\":\"../evil.jar\",\"hashes\":{\"sha1\":\"bad\"},\"downloads\":[\"https://example.invalid/evil.jar\"],\"fileSize\":10}]}"
+    let idx = parse_mrpack_index(raw)?
+    assert idx.name == "Fabulously Optimized"
+    assert idx.mc_version == "1.21.4"
+    assert idx.loader_name == "Fabric"
+    assert idx.loader_version == "0.16.9"
+    assert idx.files.len() == 1
+    assert idx.files[0].path == "mods/sodium.jar"
+}

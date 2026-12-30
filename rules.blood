@@ -1,0 +1,198 @@
+namespace bloodmc
+
+/// Result of evaluating a Mojang/MultiMC rule.
+@derive(Copy, Eq, Show)
+pub enum RuleAction {
+    Allow,
+    Disallow,
+    Defer,
+}
+
+/// Parses `"allow"` / `"disallow"` rule action strings.
+pub fn rule_action_from_str(name: str) -> RuleAction {
+    match name {
+        "allow" => .Allow,
+        "disallow" => .Disallow,
+        _ => .Defer,
+    }
+}
+
+/// A single launch/library rule matching OS name, OS arch, or feature flags.
+@derive(Eq, Show)
+pub struct Rule {
+    pub action: RuleAction,
+    pub has_os: bool,
+    pub os_name: OpSys,
+    pub os_arch: str,
+    pub os_version: str,
+    pub has_features: bool,
+    pub feature_demo: Option<bool>,
+    pub feature_custom_res: Option<bool>,
+    pub feature_unsupported: bool,
+}
+
+/// Creates an unconditional implicit allow/disallow rule.
+pub fn implicit_rule(action: RuleAction) -> Rule {
+    Rule {
+        action,
+        has_os: false,
+        os_name: .Other,
+        os_arch: "",
+        os_version: "",
+        has_features: false,
+        feature_demo: .None,
+        feature_custom_res: .None,
+        feature_unsupported: false,
+    }
+}
+
+/// Creates an OS-scoped rule.
+pub fn os_rule(action: RuleAction, os_name: OpSys, os_arch: str = "", os_version: str = "") -> Rule {
+    Rule {
+        action,
+        has_os: true,
+        os_name,
+        os_arch: os_arch.clone(),
+        os_version: os_version.clone(),
+        has_features: false,
+        feature_demo: .None,
+        feature_custom_res: .None,
+        feature_unsupported: false,
+    }
+}
+
+/// Applies a single rule against `(host_os, host_arch, is_demo, has_custom_res)`.
+pub fn eval_rule(
+    rule: Rule,
+    host_os: OpSys,
+    host_arch: Arch,
+    is_demo: bool = false,
+    has_custom_res: bool = false,
+) -> RuleAction {
+    if (rule.has_os) {
+        if (rule.os_name != .Other && rule.os_name != host_os) {
+            return .Defer
+        }
+        if (!rule.os_arch.is_empty() && !arch_matches(host_arch, rule.os_arch)) {
+            return .Defer
+        }
+    }
+    if (rule.has_features) {
+        if (rule.feature_unsupported) {
+            return .Defer
+        }
+        if rule.feature_demo is .Some(want_demo) {
+            if (want_demo != is_demo) {
+                return .Defer
+            }
+        }
+        if rule.feature_custom_res is .Some(want_res) {
+            if (want_res != has_custom_res) {
+                return .Defer
+            }
+        }
+    }
+    rule.action
+}
+
+/// Evaluates a list of rules using MultiMC/Mojang semantics (empty => allowed; otherwise last non-defer wins from Disallow base).
+pub fn rules_allow(
+    rules: Vec<Rule>,
+    host_os: OpSys,
+    host_arch: Arch,
+    is_demo: bool = false,
+    has_custom_res: bool = false,
+) -> bool {
+    if (rules.is_empty()) {
+        return true
+    }
+    let result: RuleAction = .Disallow
+    for r in rules {
+        let step = eval_rule(r, host_os, host_arch, is_demo, has_custom_res)
+        if (step != .Defer) {
+            result = step
+        }
+    }
+    result == .Allow
+}
+
+/// Parses a JSON array of Mojang/MultiMC V4 rules via zero-DOM `std.json.Cursor`.
+pub fn parse_rules_cursor(c: std.json.Cursor) -> Vec<Rule> fails { std.json.Bad } {
+    let out: Vec<Rule> = Vec.new()
+    let arr = c
+    loop {
+        let .Some(item) = arr.next_elem()? else { break }
+        let action_s = item.str_or("action", "")?
+        let action = rule_action_from_str(action_s)
+        if (action == .Defer) {
+            continue
+        }
+        let has_os = false
+        let os_name: OpSys = .Other
+        let os_arch = ""
+        let os_version = ""
+        if item.opt_field("os")? is .Some(os_cur) {
+            has_os = true
+            let name_s = os_cur.str_or("name", "")?
+            if (!name_s.is_empty()) {
+                os_name = op_sys_from_str(name_s)
+            }
+            os_arch = os_cur.str_or("arch", "")?
+            os_version = os_cur.str_or("version", "")?
+        }
+        let has_features = false
+        let feature_demo: Option<bool> = .None
+        let feature_custom_res: Option<bool> = .None
+        let feature_unsupported = false
+        if item.opt_field("features")? is .Some(feat_cur) {
+            has_features = true
+            let fcur = feat_cur
+            loop {
+                let .Some(f) = fcur.next_field()? else { break }
+                let key = std.text.from_utf8_slice(f.key_raw) catch { _ => continue }
+                let want = f.value.as_bool() catch { _ => true }
+                if (key == "is_demo_user") {
+                    feature_demo = .Some(want)
+                } else if (key == "has_custom_resolution") {
+                    feature_custom_res = .Some(want)
+                } else if (want) {
+                    feature_unsupported = true
+                }
+            }
+        }
+        out.push(Rule {
+            action,
+            has_os,
+            os_name,
+            os_arch,
+            os_version,
+            has_features,
+            feature_demo,
+            feature_custom_res,
+            feature_unsupported,
+        })
+    }
+    out
+}
+
+test "rules evaluation allow except osx" {
+    let src = "[{\"action\":\"allow\"},{\"action\":\"disallow\",\"os\":{\"name\":\"osx\"}}]"
+    let rules = parse_rules_cursor(std.json.Cursor.new(std.bytes.of_str(src)))?
+    assert rules.len() == 2
+    assert rules_allow(rules, .Linux, .X64)
+    assert rules_allow(rules, .Windows, .X64)
+    assert !rules_allow(rules, .OSX, .Arm64)
+}
+
+test "rules evaluation arch filter" {
+    let rules: Vec<Rule> = [os_rule(.Allow, .Linux, "x86_64")]
+    assert rules_allow(rules, .Linux, .X64)
+    assert !rules_allow(rules, .Linux, .Arm64)
+    assert !rules_allow(rules, .Windows, .X64)
+}
+
+test "rules evaluation rejects unsupported required features" {
+    let src = "[{\"action\":\"allow\",\"features\":{\"is_quick_play_singleplayer\":true}}]"
+    let rules = parse_rules_cursor(std.json.Cursor.new(std.bytes.of_str(src)))?
+    assert !rules_allow(rules, .Windows, .X64)
+}
