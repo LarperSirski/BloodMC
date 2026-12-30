@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BloodMC — Fast Minecraft Launcher</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="shell">
+    <div class="titlebar">
+      <span class="dot red"></span>
+      <span class="dot dim"></span>
+      <span class="dot dim"></span>
+      <span class="title">bloodmc.exe — 1.5 MB RAM • 0% CPU</span>
+    </div>
+
+    <div class="terminal" id="terminal">
+      <pre class="banner" aria-label="BloodMC"><span class="b1">██████╗ ██╗      ██████╗  ██████╗ ██████╗ ███╗   ███╗ ██████╗</span>
+<span class="b2">██╔══██╗██║     ██╔═══██╗██╔═══██╗██╔══██╗████╗ ████║██╔════╝</span>
+<span class="b3">██████╔╝██║     ██║   ██║██║   ██║██║  ██║██╔████╔██║██║     </span>
+<span class="b4">██╔══██╗██║     ██║   ██║██║   ██║██║  ██║██║╚██╔╝██║██║     </span>
+<span class="b5">██████╔╝███████╗╚██████╔╝╚██████╔╝██████╔╝██║ ╚═╝ ██║╚██████╗</span>
+<span class="b6">╚═════╝ ╚══════╝ ╚═════╝  ╚═════╝ ╚═════╝ ╚═╝     ╚═╝ ╚═════╝</span></pre>
+      <p class="tagline">fast Minecraft launcher core in Blood &nbsp;•&nbsp; v0.1.0</p>
+
+      <div id="screen"></div>
+
+      <form class="prompt-row" id="prompt-form" autocomplete="off">
+        <label class="prompt" for="cmd-input">bloodmc&gt;</label>
+        <input id="cmd-input" type="text" placeholder="type 1-6, install, guide, clear..." autofocus />
+      </form>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
