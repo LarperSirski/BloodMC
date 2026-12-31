@@ -1,0 +1,85 @@
+namespace bloodmc
+
+/// Current BloodMC release version (without leading `v`).
+pub const BLOODMC_VERSION: str = "0.1.0"
+
+/// GitHub API endpoint for the latest BloodMC release.
+pub const BLOODMC_LATEST_RELEASE_URL: str = "https://api.github.com/repos/LarperSirski/BloodMC/releases/latest"
+
+/// Official one-command Windows updater script URL.
+pub const BLOODMC_INSTALL_URL: str = "https://raw.githubusercontent.com/LarperSirski/BloodMC/main/install.ps1"
+
+/// Strips a leading `'v'` or `'V'` from a release tag (e.g. `"v0.2.0"` -> `"0.2.0"`).
+pub fn normalize_tag(tag: str) -> str {
+    let t = tag.trim()
+    if (t.starts_with("v") || t.starts_with("V")) {
+        t[1..t.len()].clone()
+    } else {
+        t
+    }
+}
+
+/// Parses `tag_name` from GitHub's `/releases/latest` JSON response.
+pub fn parse_latest_release_tag(src: str) -> str fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    normalize_tag(root.str_or("tag_name", "")?)
+}
+
+/// Returns `true` when `latest` is strictly newer than `current`.
+pub fn is_newer_version(current: str, latest: str) -> bool {
+    let c = normalize_tag(current)
+    let l = normalize_tag(latest)
+    if (l.is_empty()) {
+        return false
+    }
+    cmp_version(parse_version(l), parse_version(c)) == .Greater
+}
+
+/// Checks GitHub Releases once with a short 3-second timeout.
+/// Returns `.Some(new_version)` when an update is available, or `.None` on offline/up-to-date.
+pub fn check_for_update() -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.command(curl_exe_name())
+    cmd.args.push("--fail")
+    cmd.args.push("--silent")
+    cmd.args.push("--location")
+    cmd.args.push("--connect-timeout")
+    cmd.args.push("3")
+    cmd.args.push("--max-time")
+    cmd.args.push("4")
+    cmd.args.push("-H")
+    cmd.args.push("User-Agent: BloodMC/$BLOODMC_VERSION")
+    cmd.args.push(BLOODMC_LATEST_RELEASE_URL.clone())
+    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let latest = parse_latest_release_tag(out.stdout) catch { _ => return .None }
+    if (is_newer_version(BLOODMC_VERSION, latest)) {
+        .Some(latest)
+    } else {
+        .None
+    }
+}
+
+/// Runs the official installer script to update `bloodmc.exe` without touching user data.
+pub fn run_self_update() -> bool needs { std.sys.Env, std.sys.Process } {
+    if (!std.sys.host_is_windows()) {
+        return false
+    }
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-ExecutionPolicy")
+    cmd.args.push("Bypass")
+    cmd.args.push("-Command")
+    cmd.args.push("irm $BLOODMC_INSTALL_URL | iex")
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let out = std.sys.Process.run_status(cmd) catch { _ => return false }
+    out.status is .Code { code: 0 }
+}
+
+test "update version comparison and tag parsing" {
+    assert normalize_tag("v0.1.1") == "0.1.1"
+    assert is_newer_version("0.1.0", "v0.1.1")
+    assert is_newer_version("0.1.0", "0.2.0")
+    assert !is_newer_version("0.1.0", "v0.1.0")
+    assert !is_newer_version("0.2.0", "0.1.9")
+    assert parse_latest_release_tag("{\"tag_name\":\"v0.1.2\"}")? == "0.1.2"
+}

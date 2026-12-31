@@ -658,6 +658,7 @@ pub fn run_tui(dir: str, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.E
     let paths = launcher_paths_from_instances_dir(dir)
     let accounts_path = std.path.join(paths.root, "accounts.json")
     let selected: u64 = 0
+    let available_update: Option<str> = check_for_update()
 
     loop {
         tui_clear(use_color)?
@@ -675,6 +676,9 @@ pub fn run_tui(dir: str, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.E
 
         std.sys.Stdio.write_out(banner(use_color))?
         println_out(kv("Account", active_label, use_color))?
+        if available_update is .Some(new_ver) {
+            println_out(paint_bold("  Update available: v$new_ver (press [u] to update — your data is safe)", p.success, use_color))?
+        }
         println_out("")?
         println_out(heading("Instances", use_color))?
         if (instances.is_empty()) {
@@ -700,6 +704,9 @@ pub fn run_tui(dir: str, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.E
         tui_option("c", "Skin", use_color)?
         tui_option("a", "Accounts", use_color)?
         tui_option("s", "Settings", use_color)?
+        if available_update.is_some() {
+            tui_option("u", "Update BloodMC", use_color)?
+        }
         tui_option("q", "Quit", use_color)?
         println_out("")?
 
@@ -707,6 +714,17 @@ pub fn run_tui(dir: str, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.E
         let c = std.text.ascii_lower_str(input)
         if (c == "q" || c == "quit" || c == "exit") {
             return 0
+        } else if (c == "u" && available_update.is_some()) {
+            let confirm = prompt_line("  Update now? Your instances, mods, saves & accounts are kept. (y/n): ")? ?? "n"
+            if (std.text.ascii_lower_str(confirm) == "y") {
+                println_out(paint("  Updating BloodMC...", p.muted, use_color))?
+                if (run_self_update()) {
+                    return 0
+                } else {
+                    println_out(paint("  Update failed. Download manually from GitHub Releases.", p.danger, use_color))?
+                    tui_pause()?
+                }
+            }
         } else if (c == "n") {
             tui_new_instance_wizard(dir, instances, use_color)?
         } else if (c == "k") {
