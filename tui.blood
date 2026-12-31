@@ -542,6 +542,7 @@ fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.s
         tui_option("h", "Install shaderpack (Modrinth)", use_color)?
         tui_option("r", "Install resourcepack (Modrinth)", use_color)?
         tui_option("x", "Optimize for my PC (BloodMC Pack)", use_color)?
+        tui_option("d", "Delete a mod", use_color)?
         tui_option("#", "Type mod number to toggle ON / OFF", use_color)?
         tui_option("o", "Open mods folder", use_color)?
         tui_option("b", "Back", use_color)?
@@ -550,6 +551,20 @@ fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.s
         let c = std.text.ascii_lower_str(choice)
         if (c == "b" || c == "q") {
             return
+        } else if (c == "d") {
+            if (!mods.is_empty()) {
+                let num_s = prompt_line("  Mod number to delete: ")? ?? ""
+                let idx = std.num.parse_u64(num_s) catch { _ => 0 }
+                if (idx >= 1 && idx <= mods.len()) {
+                    let target = mods[idx - 1].file_name.clone()
+                    let confirm = prompt_line("  Delete '${mods[idx - 1].display_name}'? (y/n): ")? ?? "n"
+                    if (std.text.ascii_lower_str(confirm) == "y") {
+                        delete_mod(inst.path, target)?
+                        println_out(paint("  Deleted.", p.warn, use_color))?
+                        tui_pause()?
+                    }
+                }
+            }
         } else if (c == "i") {
             tui_install_mod_menu(inst, use_color)?
         } else if (c == "u") {
@@ -581,6 +596,61 @@ fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.s
             }
         }
     }
+}
+
+/// Clones an instance directory into a new unique folder ID.
+fn clone_instance_dir(instances_dir: str, src_dir: str, new_id: str, new_name: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let dst_dir = std.path.join(instances_dir, new_id)
+    let cmd = if (std.sys.host_is_windows()) {
+        let win_src = src_dir.replace("/", "\\")
+        let win_dst = dst_dir.replace("/", "\\")
+        let c = std.sys.command("cmd.exe")
+        c.args.push("/d")
+        c.args.push("/c")
+        c.args.push("xcopy")
+        c.args.push(win_src)
+        c.args.push(win_dst)
+        c.args.push("/E")
+        c.args.push("/I")
+        c.args.push("/Q")
+        c.args.push("/Y")
+        c
+    } else {
+        let c = std.sys.command("cp")
+        c.args.push("-r")
+        c.args.push(src_dir.clone())
+        c.args.push(dst_dir.clone())
+        c
+    }
+    let out = std.sys.Process.run_status(cmd) catch { _ => return false }
+    if (!(out.status is .Code { code: 0 })) {
+        return false
+    }
+    rename_instance(dst_dir, new_name)?
+    true
+}
+
+/// Creates a `.zip` backup of a singleplayer world folder inside `<game_root>/backups/`.
+fn backup_world_zip(game_root: str, world_name: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let src = std.path.join(std.path.join(game_root, "saves"), world_name)
+    let backups_dir = std.path.join(game_root, "backups")
+    std.sys.Fs.make_dir_all(backups_dir)?
+    let dst_zip = std.path.join(backups_dir, "$world_name-backup.zip")
+    let cmd = if (std.sys.host_is_windows()) {
+        let ps = std.sys.command("powershell.exe")
+        ps.args.push("-NoProfile")
+        ps.args.push("-Command")
+        ps.args.push("Compress-Archive -Path '$src' -DestinationPath '$dst_zip' -Force")
+        ps
+    } else {
+        let c = std.sys.command("zip")
+        c.args.push("-r")
+        c.args.push(dst_zip.clone())
+        c.args.push(src.clone())
+        c
+    }
+    let out = std.sys.Process.run_status(cmd) catch { _ => return false }
+    out.status is .Code { code: 0 }
 }
 
 /// Safely deletes an instance directory after validating the folder ID.
@@ -625,6 +695,8 @@ fn tui_settings_menu(inst_dir: str, inst_id: str, dir: str, use_color: bool) nee
         println_out(kv("Java", java_p, use_color))?
         println_out("")?
         tui_option("e", "Rename this instance", use_color)?
+        tui_option("c", "Clone this instance", use_color)?
+        tui_option("w", "Backup a world (.zip)", use_color)?
         tui_option("r", "Change RAM (min / max MB)", use_color)?
         tui_option("j", "Change Java path (blank = auto)", use_color)?
         tui_option("t", "Download Temurin JDK (8 / 17 / 21)", use_color)?
@@ -641,6 +713,45 @@ fn tui_settings_menu(inst_dir: str, inst_id: str, dir: str, use_color: bool) nee
             if prompt_line("  New name (${inst.name}): ")? is .Some(nn) {
                 if (!nn.trim().is_empty()) {
                     rename_instance(inst_dir, nn)?
+                }
+            }
+        } else if (c == "c") {
+            let def_name = "${inst.name} Copy"
+            let raw_name = prompt_line("  Clone name ($def_name): ")? ?? ""
+            let clone_name = if (raw_name.trim().is_empty()) { def_name } else { raw_name.trim() }
+            let existing = scan_instances(dir)?
+            let clone_id = generate_instance_id(clone_name, existing)
+            println_out(paint("  Cloning instance...", p.muted, use_color))?
+            if (clone_instance_dir(dir, inst_dir, clone_id, clone_name)?) {
+                println_out(paint("  Cloned as '$clone_name'.", p.success, use_color))?
+            } else {
+                println_out(paint("  Failed to clone instance.", p.danger, use_color))?
+            }
+            tui_pause()?
+        } else if (c == "w") {
+            let worlds = scan_worlds(inst_dir)?
+            if (worlds.is_empty()) {
+                println_out(paint("  No worlds found in saves/.", p.muted, use_color))?
+                tui_pause()?
+            } else {
+                let wn = worlds.len()
+                loop (i: u64 = 0) {
+                    if (i >= wn) { break }
+                    tui_option("${i + 1}", worlds[i].folder_name, use_color)?
+                    continue(i + 1)
+                }
+                let num_s = prompt_line("  World number to back up: ")? ?? ""
+                let idx = std.num.parse_u64(num_s) catch { _ => 0 }
+                if (idx >= 1 && idx <= worlds.len()) {
+                    let game_root = instance_game_root(inst_dir)?
+                    let wname = worlds[idx - 1].folder_name.clone()
+                    println_out(paint("  Backing up '$wname'...", p.muted, use_color))?
+                    if (backup_world_zip(game_root, wname)?) {
+                        println_out(paint("  Saved backup to backups/$wname-backup.zip", p.success, use_color))?
+                    } else {
+                        println_out(paint("  Backup failed.", p.danger, use_color))?
+                    }
+                    tui_pause()?
                 }
             }
         } else if (c == "r") {

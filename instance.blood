@@ -325,6 +325,14 @@ pub fn scan_worlds(instance_dir: str) -> Vec<WorldEntry> needs { std.sys.Fs } fa
     move out
 }
 
+/// Removes a mod file inside `<instance>/minecraft/mods`.
+pub fn delete_mod(instance_dir: str, file_name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = instance_game_root(instance_dir)?
+    let mods_dir = std.path.join(root, "mods")
+    let target = std.path.join(mods_dir, file_name)
+    std.sys.Fs.remove(target)?
+}
+
 /// Toggles a mod file between enabled (`foo.jar`) and disabled (`foo.jar.disabled`).
 /// Returns `true` if the mod is now enabled, `false` if now disabled.
 pub fn toggle_mod(instance_dir: str, file_name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {

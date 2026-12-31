@@ -1,7 +1,7 @@
 namespace bloodmc
 
 /// Current BloodMC release version (without leading `v`).
-pub const BLOODMC_VERSION: str = "0.1.1"
+pub const BLOODMC_VERSION: str = "0.1.2"
 
 /// GitHub API endpoint for the latest BloodMC release.
 pub const BLOODMC_LATEST_RELEASE_URL: str = "https://api.github.com/repos/LarperSirski/BloodMC/releases/latest"

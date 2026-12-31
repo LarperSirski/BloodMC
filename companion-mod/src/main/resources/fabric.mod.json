@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "bloodmc-companion",
+  "version": "${version}",
+  "name": "BloodMC Companion",
+  "description": "Lightweight companion mod for BloodMC: unfocused FPS limiter and minimal FPS/RAM HUD.",
+  "authors": ["LarperSirski"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.bloodmc.companion.BloodMcCompanionClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.4",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
