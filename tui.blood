@@ -454,6 +454,64 @@ fn tui_optimize_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, s
     tui_pause()?
 }
 
+fn tui_install_typed_menu(inst: InstanceInfo, project_type: str, label: str, folder: str, use_color: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let p = palette()
+    let loader = instance_loader_name(inst.path)
+    tui_clear(use_color)?
+    std.sys.Stdio.write_out(banner(use_color))?
+    println_out(heading("Install $label  •  MC ${inst.mc_version}", use_color))?
+    println_out("")?
+    let .Some(q) = prompt_line("  Search Modrinth $label: ")? else { return }
+    let query = q.trim()
+    if (query.is_empty()) {
+        return
+    }
+    println_out(paint("  Searching Modrinth...", p.muted, use_color))?
+    let hits = modrinth_search_typed(query, project_type, inst.mc_version, loader) catch {
+        _ => {
+            println_out(paint("  Search failed (check internet connection).", p.danger, use_color))?
+            tui_pause()?
+            return
+        },
+    }
+    if (hits.is_empty()) {
+        println_out(paint("  No compatible $label found for MC ${inst.mc_version}.", p.muted, use_color))?
+        tui_pause()?
+        return
+    }
+    tui_clear(use_color)?
+    std.sys.Stdio.write_out(banner(use_color))?
+    println_out(heading("Results for '$query'", use_color))?
+    println_out("")?
+    let n = hits.len()
+    loop (i: u64 = 0) {
+        if (i >= n) { break }
+        let h = hits[i]
+        tui_option("${i + 1}", "${h.title}  —  ${h.description}", use_color)?
+        continue(i + 1)
+    }
+    println_out("")?
+    tui_option("b", "Cancel", use_color)?
+    println_out("")?
+    let .Some(pick) = prompt_line("  Pick number to install: ")? else { return }
+    let idx = std.num.parse_u64(pick) catch { _ => 0 }
+    if (idx >= 1 && idx <= hits.len()) {
+        let chosen = hits[idx - 1]
+        let root = instance_game_root(inst.path)?
+        let dest_dir = std.path.join(root, folder)
+        println_out(paint("  Downloading ${chosen.title}...", p.muted, use_color))?
+        let installed = modrinth_install_pack_file(chosen.project_id, inst.mc_version, dest_dir) catch {
+            _ => {
+                println_out(paint("  Failed to download ${chosen.title}.", p.danger, use_color))?
+                tui_pause()?
+                return
+            },
+        }
+        println_out(paint("  Installed ${installed.filename} (SHA-1 verified).", p.success, use_color))?
+        tui_pause()?
+    }
+}
+
 fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let p = palette()
     loop {
@@ -480,6 +538,9 @@ fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.s
         }
         println_out("")?
         tui_option("i", "Install mod from Modrinth", use_color)?
+        tui_option("u", "Check & update installed mods", use_color)?
+        tui_option("h", "Install shaderpack (Modrinth)", use_color)?
+        tui_option("r", "Install resourcepack (Modrinth)", use_color)?
         tui_option("x", "Optimize for my PC (BloodMC Pack)", use_color)?
         tui_option("#", "Type mod number to toggle ON / OFF", use_color)?
         tui_option("o", "Open mods folder", use_color)?
@@ -491,6 +552,20 @@ fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.s
             return
         } else if (c == "i") {
             tui_install_mod_menu(inst, use_color)?
+        } else if (c == "u") {
+            let root = instance_game_root(inst.path)?
+            let mods_dir = std.path.join(root, "mods")
+            let loader = instance_loader_name(inst.path)
+            println_out(paint("  Checking Modrinth for mod updates...", p.muted, use_color))?
+            let res: (u64, u64) = modrinth_update_mods(mods_dir, inst.mc_version, loader) catch {
+                _ => (0, 0),
+            }
+            println_out(paint("  Checked ${res.0} mod(s), updated ${res.1}.", p.success, use_color))?
+            tui_pause()?
+        } else if (c == "h") {
+            tui_install_typed_menu(inst, "shader", "Shaderpack", "shaderpacks", use_color)?
+        } else if (c == "r") {
+            tui_install_typed_menu(inst, "resourcepack", "Resourcepack", "resourcepacks", use_color)?
         } else if (c == "x") {
             tui_optimize_menu(inst, use_color)?
         } else if (c == "o") {

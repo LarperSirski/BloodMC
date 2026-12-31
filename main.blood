@@ -446,11 +446,29 @@ fn cmd_play(id: str, player: str, dir: str, with_assets: bool, use_color: bool, 
     let t_end = std.sys.Clock.now()
     let play_s = (t_end - t_ready) / 1000000000
     println_out(kv("session", "${play_s}s (prep: ${prep_ms} ms)", use_color))?
-    match out.status {
+    let exit_code = match out.status {
         .Code { code } => code,
         .Signal { number } => if (number <= 127) { 128 + number } else { 1 },
         .Unknown => 1,
     }
+    if (exit_code != 0) {
+        let log_path = std.path.join(std.path.join(plan.cwd, "logs"), "latest.log")
+        if (std.sys.Fs.exists(log_path) catch { _ => false }) {
+            let log_text = std.sys.Fs.read_text(log_path) catch { _ => "" }
+            let lines = log_text.lines()
+            let total = lines.len()
+            let start = if (total > 20) { total - 20 } else { 0 }
+            println_out(paint("\nMinecraft exited with code $exit_code. Last lines of logs/latest.log:", p.danger, use_color))?
+            loop (i: u64 = start) {
+                if (i >= total) { break }
+                println_out("  ${lines[i]}")?
+                continue(i + 1)
+            }
+        } else {
+            println_out(paint("\nMinecraft exited with code $exit_code.", p.danger, use_color))?
+        }
+    }
+    exit_code
 }
 
 /// Resolves `path` against `work_dir` when `path` is relative and `work_dir` is non-empty.

@@ -139,6 +139,96 @@ pub fn modrinth_install_mod(
     move mf
 }
 
+/// Builds a Modrinth search URL for a specific `project_type` (`"mod"`, `"shader"`, `"resourcepack"`).
+pub fn modrinth_search_typed_url(query: str, project_type: str, mc_version: str, loader_name: str, limit: u64 = 8) -> str {
+    let lower_loader = std.text.ascii_lower_str(loader_name)
+    let facets = if (project_type == "mod" && lower_loader != "vanilla" && !lower_loader.is_empty()) {
+        "[[\"project_type:$project_type\"],[\"versions:$mc_version\"],[\"categories:$lower_loader\"]]"
+    } else {
+        "[[\"project_type:$project_type\"],[\"versions:$mc_version\"]]"
+    }
+    "https://api.modrinth.com/v2/search?query=${url_encode(query)}&limit=$limit&facets=${url_encode(facets)}"
+}
+
+/// Searches Modrinth for mods, shaders, or resourcepacks compatible with `(mc_version, loader_name)`.
+pub fn modrinth_search_typed(query: str, project_type: str, mc_version: str, loader_name: str) -> Vec<ModrinthHit> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let url = modrinth_search_typed_url(query, project_type, mc_version, loader_name, 8)
+    let body = modrinth_get_json(url)?
+    parse_modrinth_search(body)?
+}
+
+/// Downloads the latest compatible file of a shaderpack or resourcepack into `dest_dir`.
+pub fn modrinth_install_pack_file(
+    project_id: str,
+    mc_version: str,
+    dest_dir: str,
+) -> ModrinthFile needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let gv = "[\"$mc_version\"]"
+    let url = "https://api.modrinth.com/v2/project/$project_id/version?game_versions=${url_encode(gv)}"
+    let body = modrinth_get_json(url)?
+    let .Some(mf) = parse_modrinth_latest_file(body)? else {
+        fail io_err("No compatible file found for Minecraft $mc_version")
+    }
+    std.sys.Fs.make_dir_all(dest_dir)?
+    let dest = std.path.join(dest_dir, mf.filename)
+    let _ = download_file_verified(mf.url, dest, mf.sha1, mf.size, false, false)?
+    move mf
+}
+
+/// Looks up a Modrinth `project_id` from a local JAR's SHA-1 hash.
+pub fn modrinth_lookup_project_by_sha1(sha1: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { std.json.Bad } {
+    let url = "https://api.modrinth.com/v2/version_file/$sha1?algorithm=sha1"
+    let body = modrinth_get_json(url) catch { _ => return .None }
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let pid = root.str_or("project_id", "")?
+    if (pid.is_empty()) {
+        .None
+    } else {
+        .Some(pid)
+    }
+}
+
+/// Checks every enabled `.jar` in `mods_dir` against Modrinth and updates outdated ones in place.
+/// Returns `(checked_count, updated_count)`.
+pub fn modrinth_update_mods(
+    mods_dir: str,
+    mc_version: str,
+    loader_name: str,
+) -> (u64, u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    if (!(std.sys.Fs.exists(mods_dir)?)) {
+        return (0, 0)
+    }
+    let checked: u64 = 0
+    let updated: u64 = 0
+    let entries = std.sys.Fs.list(mods_dir)?
+    for e in entries {
+        if (e.kind != .File || !e.name.ends_with(".jar")) {
+            continue
+        }
+        let full = std.path.join(mods_dir, e.name)
+        let bytes = std.sys.Fs.read(full) catch { _ => continue }
+        let cur_sha1 = sha1_hex(bytes)
+        checked += 1
+        let .Some(pid) = modrinth_lookup_project_by_sha1(cur_sha1) catch { _ => .None } else {
+            continue
+        }
+        let ver_url = modrinth_versions_url(pid, mc_version, loader_name)
+        let body = modrinth_get_json(ver_url) catch { _ => continue }
+        let .Some(latest) = parse_modrinth_latest_file(body) catch { _ => .None } else {
+            continue
+        }
+        if (!latest.sha1.is_empty() && std.text.ascii_lower_str(latest.sha1) != cur_sha1) {
+            let new_dest = std.path.join(mods_dir, latest.filename)
+            let _ = download_file_verified(latest.url, new_dest, latest.sha1, latest.size, false, false)?
+            if (latest.filename != e.name) {
+                std.sys.Fs.remove(full) catch { _ => () }
+            }
+            updated += 1
+        }
+    }
+    (checked, updated)
+}
+
 test "parse modrinth search response" {
     let raw = "{\"hits\":[{\"project_id\":\"AANobbMI\",\"slug\":\"sodium\",\"title\":\"Sodium\",\"description\":\"Modern rendering engine\",\"downloads\":1000000}]}"
     let hits = parse_modrinth_search(raw)?
