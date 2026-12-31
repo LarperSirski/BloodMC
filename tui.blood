@@ -714,6 +714,128 @@ fn tui_skin_menu(paths: LauncherPaths, active_player: str, use_color: bool) need
     }
 }
 
+/// Parses `"host"` or `"host:port"` into a `QuickPlayTarget` (default port `25565`).
+pub fn parse_server_target(raw: str) -> Option<QuickPlayTarget> {
+    let s = raw.trim()
+    if (s.is_empty()) {
+        return .None
+    }
+    let idx = s.find(":") catch {
+        NotFound => return .Some(QuickPlayTarget { server_address: s, server_port: 25565, world_name: "" }),
+    }
+    let host = s[0..idx].trim()
+    let port_s = s[(idx + 1)..s.len()].trim()
+    if (host.is_empty()) {
+        return .None
+    }
+    let port = std.num.parse_u64(port_s) catch { _ => 25565 }
+    .Some(QuickPlayTarget { server_address: host, server_port: port, world_name: "" })
+}
+
+fn servers_file_path(paths: LauncherPaths) -> str {
+    std.path.join(paths.root, "servers.txt")
+}
+
+fn load_fav_servers(paths: LauncherPaths) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = Vec.new()
+    let p = servers_file_path(paths)
+    if (!(std.sys.Fs.exists(p) catch { _ => false })) {
+        return move out
+    }
+    let text = std.sys.Fs.read_text(p) catch { _ => return move out }
+    for line in text.lines() {
+        let idx = line.find("|") catch { NotFound => continue }
+        let name = line[0..idx].trim()
+        let addr = line[(idx + 1)..line.len()].trim()
+        if (!name.is_empty() && !addr.is_empty()) {
+            out.push((name, addr))
+        }
+    }
+    move out
+}
+
+fn save_fav_servers(paths: LauncherPaths, list: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.with_capacity(256)
+    for item in list {
+        buf.push_str("${item.0}|${item.1}\n")
+    }
+    std.sys.Fs.write_atomic(servers_file_path(paths), buf.view_of())?
+}
+
+fn tui_quickplay_menu(inst: InstanceInfo, active_player: str, dir: str, paths: LauncherPaths, use_color: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = palette()
+    loop {
+        tui_clear(use_color)?
+        std.sys.Stdio.write_out(banner(use_color))?
+        let servers = load_fav_servers(paths)
+        println_out(heading("Quick Play  •  ${inst.name}", use_color))?
+        println_out("")?
+        if (servers.is_empty()) {
+            println_out(paint("  No favorite servers saved yet.", p.muted, use_color))?
+        } else {
+            let n = servers.len()
+            loop (i: u64 = 0) {
+                if (i >= n) { break }
+                let s = servers[i]
+                tui_option("${i + 1}", "${s.0}  (${s.1})", use_color)?
+                continue(i + 1)
+            }
+        }
+        println_out("")?
+        tui_option("#", "Join favorite server", use_color)?
+        tui_option("a", "Add favorite server", use_color)?
+        tui_option("d", "Remove favorite server", use_color)?
+        tui_option("j", "Direct join (type IP once)", use_color)?
+        tui_option("b", "Back", use_color)?
+        println_out("")?
+        let .Some(choice) = prompt_line("  > ")? else { return }
+        let c = std.text.ascii_lower_str(choice)
+        if (c == "b" || c == "q") {
+            return
+        } else if (c == "a") {
+            let name = prompt_line("  Server name (e.g. Hypixel): ")? ?? ""
+            let addr = prompt_line("  Server IP (e.g. play.hypixel.net): ")? ?? ""
+            if (!name.trim().is_empty() && parse_server_target(addr).is_some()) {
+                servers.push((name.trim(), addr.trim()))
+                save_fav_servers(paths, servers)?
+            }
+        } else if (c == "d") {
+            let num_s = prompt_line("  Server number to remove: ")? ?? ""
+            let idx = std.num.parse_u64(num_s) catch { _ => 0 }
+            if (idx >= 1 && idx <= servers.len()) {
+                let kept: Vec<(str, str)> = Vec.new()
+                let n = servers.len()
+                loop (i: u64 = 0) {
+                    if (i >= n) { break }
+                    if (i != idx - 1) {
+                        kept.push((servers[i].0.clone(), servers[i].1.clone()))
+                    }
+                    continue(i + 1)
+                }
+                save_fav_servers(paths, kept)?
+            }
+        } else if (c == "j") {
+            let addr = prompt_line("  Server IP (host or host:port): ")? ?? ""
+            if parse_server_target(addr) is .Some(qp) {
+                tui_clear(use_color)?
+                let _ = cmd_play(inst.id, active_player, dir, true, use_color, .Some(qp))?
+                tui_pause()?
+                return
+            }
+        } else {
+            let idx = std.num.parse_u64(choice) catch { _ => 0 }
+            if (idx >= 1 && idx <= servers.len()) {
+                if parse_server_target(servers[idx - 1].1) is .Some(qp) {
+                    tui_clear(use_color)?
+                    let _ = cmd_play(inst.id, active_player, dir, true, use_color, .Some(qp))?
+                    tui_pause()?
+                    return
+                }
+            }
+        }
+    }
+}
+
 /// Runs the beginner-friendly, vertical Blood-themed interactive CLI menu.
 pub fn run_tui(dir: str, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let p = palette()
@@ -760,6 +882,7 @@ pub fn run_tui(dir: str, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.E
         println_out("")?
         println_out(heading("Menu", use_color))?
         tui_option("p", "Play", use_color)?
+        tui_option("j", "Quick Play Server", use_color)?
         tui_option("n", "New Instance", use_color)?
         tui_option("k", "Install Modpack (Modrinth)", use_color)?
         tui_option("m", "Mods", use_color)?
@@ -801,6 +924,8 @@ pub fn run_tui(dir: str, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.E
                 tui_clear(use_color)?
                 let _ = cmd_play(cur_inst.id, active_player, dir, true, use_color)?
                 tui_pause()?
+            } else if (c == "j" || c == "join") {
+                tui_quickplay_menu(cur_inst, active_player, dir, paths, use_color)?
             } else if (c == "m" || c == "mods") {
                 tui_mods_menu(cur_inst, use_color)?
             } else if (c == "s" || c == "settings") {

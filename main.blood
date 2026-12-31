@@ -198,6 +198,7 @@ fn resolve_plan_for_instance(
     player: str,
     host_os: OpSys,
     host_arch: Arch,
+    quick_play: Option<QuickPlayTarget> = .None,
 ) -> (LaunchPlan, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let paths = launcher_paths_from_instances_dir(dir)
     let global = default_global_settings().file
@@ -272,6 +273,7 @@ fn resolve_plan_for_instance(
         java_ver,
         host_os,
         host_arch,
+        quick_play,
     )
     if (has_client_jar) {
         let sep = classpath_sep(host_os)
@@ -364,7 +366,7 @@ fn cmd_fetch(id: str, dir: str, with_assets: bool, use_color: bool) -> u8 needs 
     0
 }
 
-fn cmd_play(id: str, player: str, dir: str, with_assets: bool, use_color: bool) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn cmd_play(id: str, player: str, dir: str, with_assets: bool, use_color: bool, quick_play: Option<QuickPlayTarget> = .None) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let t_start = std.sys.Clock.now()
     let p = palette()
     let inst_dir = std.path.join(dir, id)
@@ -408,7 +410,7 @@ fn cmd_play(id: str, player: str, dir: str, with_assets: bool, use_color: bool) 
     }
     println_out(kv("ready", "libs=${summary.libs_downloaded + summary.libs_cached} natives=${summary.natives_extracted}", use_color))?
 
-    let built = resolve_plan_for_instance(inst, dir, player, host_os, host_arch)?
+    let built = resolve_plan_for_instance(inst, dir, player, host_os, host_arch, quick_play)?
     let plan = built.0
     let req_java = built.1
 
