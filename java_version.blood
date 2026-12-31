@@ -108,57 +108,6 @@ pub fn requires_perm_gen(v: JavaVersion) -> bool {
     }
 }
 
-/// Compares two `JavaVersion` values using MultiMC's sorting rule (Java 9+ penalized for old MC compat).
-pub fn cmp_java_version_mmc(a: JavaVersion, b: JavaVersion) -> Ordering {
-    if (a.parseable && b.parseable) {
-        let ma = if (a.major > 8) { 0 - a.major } else { a.major }
-        let mb = if (b.major > 8) { 0 - b.major } else { b.major }
-        if (ma < mb) { return .Less }
-        if (ma > mb) { return .Greater }
-        if (a.minor < b.minor) { return .Less }
-        if (a.minor > b.minor) { return .Greater }
-        if (a.security < b.security) { return .Less }
-        if (a.security > b.security) { return .Greater }
-        let apre = !a.prerelease.is_empty()
-        let bpre = !b.prerelease.is_empty()
-        if (apre && !bpre) { return .Less }
-        if (!apre && bpre) { return .Greater }
-        if (apre && bpre) { return natural_compare(a.prerelease, b.prerelease) }
-        .Equal
-    } else {
-        natural_compare(a.raw, b.raw)
-    }
-}
-
-/// Compares two `JavaVersion` values strictly by numeric version (useful for modern MC 1.17+).
-pub fn cmp_java_version_numeric(a: JavaVersion, b: JavaVersion) -> Ordering {
-    if (a.parseable && b.parseable) {
-        if (a.major < b.major) { return .Less }
-        if (a.major > b.major) { return .Greater }
-        if (a.minor < b.minor) { return .Less }
-        if (a.minor > b.minor) { return .Greater }
-        if (a.security < b.security) { return .Less }
-        if (a.security > b.security) { return .Greater }
-        let apre = !a.prerelease.is_empty()
-        let bpre = !b.prerelease.is_empty()
-        if (apre && !bpre) { return .Less }
-        if (!apre && bpre) { return .Greater }
-        if (apre && bpre) { return natural_compare(a.prerelease, b.prerelease) }
-        .Equal
-    } else {
-        natural_compare(a.raw, b.raw)
-    }
-}
-
-/// Returns true if two `JavaVersion` values represent the same logical version.
-pub fn java_version_eq(a: JavaVersion, b: JavaVersion) -> bool {
-    if (a.parseable && b.parseable) {
-        a.major == b.major && a.minor == b.minor && a.security == b.security && a.prerelease == b.prerelease
-    } else {
-        a.raw == b.raw
-    }
-}
-
 // Ported from MultiMC/Launcher launcher/java/JavaVersion_test.cpp
 test "java version parse upstream suite" {
     let v1 = parse_java_version("1.6.0_33")
@@ -181,25 +130,6 @@ test "java version parse upstream suite" {
 
     let v7 = parse_java_version("9.0.1-ea")
     assert v7.major == 9 && v7.minor == 0 && v7.security == 1 && v7.prerelease == "ea"
-}
-
-test "java version sort upstream suite" {
-    assert java_version_eq(parse_java_version("1.6.0_33"), parse_java_version("6.0.33"))
-    assert cmp_java_version_mmc(parse_java_version("1.5.0_33"), parse_java_version("1.6.0_33")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9"), parse_java_version("9.0.1")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9.0.1"), parse_java_version("9")) == .Greater
-    assert cmp_java_version_mmc(parse_java_version("9.1"), parse_java_version("9.0.1")) == .Greater
-    assert cmp_java_version_mmc(parse_java_version("9.0.1"), parse_java_version("9.1")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9"), parse_java_version("9.0")) == .Equal
-    assert cmp_java_version_mmc(parse_java_version("9"), parse_java_version("9.0.0")) == .Equal
-    assert cmp_java_version_mmc(parse_java_version("9-ea"), parse_java_version("9")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9"), parse_java_version("9.0.1-ea")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9-1"), parse_java_version("9-2")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9-5"), parse_java_version("9-20")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9-rc1"), parse_java_version("9-rc2")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9-rc5"), parse_java_version("9-rc20")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9-rc"), parse_java_version("9-rc2")) == .Less
-    assert cmp_java_version_mmc(parse_java_version("9-ea"), parse_java_version("9-rc")) == .Less
 }
 
 test "java version permgen upstream suite" {

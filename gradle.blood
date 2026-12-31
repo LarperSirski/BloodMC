@@ -183,11 +183,6 @@ pub fn GradleSpecifier.to_path(g: GradleSpecifier, filename_override: str = "") 
     out.to_str() catch { _ => "" }
 }
 
-/// Returns `groupId:artifactId`.
-pub fn GradleSpecifier.artifact_prefix(g: GradleSpecifier) -> str {
-    "${g.group_id}:${g.artifact_id}"
-}
-
 /// Returns a copy with `classifier` replaced.
 pub fn GradleSpecifier.with_classifier(g: GradleSpecifier, classifier: str) -> GradleSpecifier {
     GradleSpecifier {

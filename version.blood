@@ -221,50 +221,6 @@ fn cmp_section(a: VersionSection, b: VersionSection) -> Ordering {
     }
 }
 
-/// Natural comparison matching MultiMC's `Strings::naturalCompare` (digits compared numerically).
-pub fn natural_compare(a: str, b: str) -> Ordering {
-    let na = a.len()
-    let nb = b.len()
-    loop (ia: u64 = 0, ib: u64 = 0) {
-        if (ia >= na && ib >= nb) {
-            return .Equal
-        }
-        if (ia >= na) {
-            return .Less
-        }
-        if (ib >= nb) {
-            return .Greater
-        }
-        let ca = a.byte(ia)
-        let cb = b.byte(ib)
-        if (is_ascii_digit(ca) && is_ascii_digit(cb)) {
-            let ea = loop (j: u64 = ia) {
-                if (j < na && is_ascii_digit(a.byte(j))) { continue(j + 1) } else { j }
-            }
-            let eb = loop (j: u64 = ib) {
-                if (j < nb && is_ascii_digit(b.byte(j))) { continue(j + 1) } else { j }
-            }
-            let va = std.num.parse_u64(a[ia..ea]) catch { _ => 0 }
-            let vb = std.num.parse_u64(b[ib..eb]) catch { _ => 0 }
-            if (va < vb) {
-                return .Less
-            }
-            if (va > vb) {
-                return .Greater
-            }
-            continue(ea, eb)
-        } else {
-            if (ca < cb) {
-                return .Less
-            }
-            if (ca > cb) {
-                return .Greater
-            }
-            continue(ia + 1, ib + 1)
-        }
-    }
-}
-
 /// MultiMC-compatible dot-separated version with implicit trailing zeros and zero regexes.
 pub struct Version {
     pub raw: str,
@@ -302,22 +258,6 @@ pub fn cmp_version(a: Version, b: Version) -> Ordering {
     }
 }
 
-pub fn Version.to_str(v: Version) -> str {
-    v.raw.clone()
-}
-
-pub fn Version.lt(v: Version, other: Version) -> bool {
-    cmp_version(v, other) == .Less
-}
-
-pub fn Version.gt(v: Version, other: Version) -> bool {
-    cmp_version(v, other) == .Greater
-}
-
-pub fn Version.eq(v: Version, other: Version) -> bool {
-    cmp_version(v, other) == .Equal
-}
-
 // Ported from MultiMC/Launcher launcher/Version_test.cpp
 test "version compare upstream suite" {
     assert cmp_version(parse_version("1.2.0"), parse_version("1.2.0")) == .Equal
@@ -340,13 +280,6 @@ test "version compare upstream suite" {
     assert cmp_version(parse_version("1.3.0"), parse_version("1.2")) == .Greater
     assert cmp_version(parse_version("2.2.0"), parse_version("1.2")) == .Greater
     assert cmp_version(parse_version("1.42"), parse_version("1.41")) == .Greater
-}
-
-test "natural compare digits" {
-    assert natural_compare("rc5", "rc20") == .Less
-    assert natural_compare("rc", "rc2") == .Less
-    assert natural_compare("ea", "rc") == .Less
-    assert natural_compare("1", "1") == .Equal
 }
 
 test "op_sys roundtrip" {

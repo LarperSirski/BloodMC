@@ -158,28 +158,8 @@ pub fn IniFile.get_u64(ini: IniFile, key: str, fallback: u64) -> u64 {
     }
 }
 
-pub fn IniFile.get_i64(ini: IniFile, key: str, fallback: i64) -> i64 {
-    if ini.entries.get_cloned(key) is .Some(v) {
-        std.num.parse_i64(v) catch { _ => fallback }
-    } else {
-        fallback
-    }
-}
-
 pub fn IniFile.set(mut ini: IniFile, key: str, value: str) {
     ini.entries.insert(key.clone(), value.clone())
-}
-
-pub fn IniFile.set_bool(mut ini: IniFile, key: str, value: bool) {
-    ini.entries.insert(key.clone(), if (value) { "true" } else { "false" })
-}
-
-pub fn IniFile.set_u64(mut ini: IniFile, key: str, value: u64) {
-    ini.entries.insert(key.clone(), "$value")
-}
-
-pub fn IniFile.contains(ini: IniFile, key: str) -> bool {
-    ini.entries.contains(key)
 }
 
 pub fn IniFile.len(ini: IniFile) -> u64 {

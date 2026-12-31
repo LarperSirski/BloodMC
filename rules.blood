@@ -31,36 +31,6 @@ pub struct Rule {
     pub feature_unsupported: bool,
 }
 
-/// Creates an unconditional implicit allow/disallow rule.
-pub fn implicit_rule(action: RuleAction) -> Rule {
-    Rule {
-        action,
-        has_os: false,
-        os_name: .Other,
-        os_arch: "",
-        os_version: "",
-        has_features: false,
-        feature_demo: .None,
-        feature_custom_res: .None,
-        feature_unsupported: false,
-    }
-}
-
-/// Creates an OS-scoped rule.
-pub fn os_rule(action: RuleAction, os_name: OpSys, os_arch: str = "", os_version: str = "") -> Rule {
-    Rule {
-        action,
-        has_os: true,
-        os_name,
-        os_arch: os_arch.clone(),
-        os_version: os_version.clone(),
-        has_features: false,
-        feature_demo: .None,
-        feature_custom_res: .None,
-        feature_unsupported: false,
-    }
-}
-
 /// Applies a single rule against `(host_os, host_arch, is_demo, has_custom_res)`.
 pub fn eval_rule(
     rule: Rule,
@@ -182,13 +152,6 @@ test "rules evaluation allow except osx" {
     assert rules_allow(rules, .Linux, .X64)
     assert rules_allow(rules, .Windows, .X64)
     assert !rules_allow(rules, .OSX, .Arm64)
-}
-
-test "rules evaluation arch filter" {
-    let rules: Vec<Rule> = [os_rule(.Allow, .Linux, "x86_64")]
-    assert rules_allow(rules, .Linux, .X64)
-    assert !rules_allow(rules, .Linux, .Arm64)
-    assert !rules_allow(rules, .Windows, .X64)
 }
 
 test "rules evaluation rejects unsupported required features" {

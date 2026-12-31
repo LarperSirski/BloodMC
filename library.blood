@@ -67,11 +67,6 @@ pub fn Library.is_local(lib: Library) -> bool {
     lib.hint == "local"
 }
 
-/// Returns whether this library should always be checked as stale.
-pub fn Library.is_always_stale(lib: Library) -> bool {
-    lib.hint == "always-stale"
-}
-
 /// Returns true if this library is active on `(host_os, host_arch)`.
 pub fn Library.is_active(lib: Library, host_os: OpSys, host_arch: Arch) -> bool {
     let allowed = rules_allow(lib.rules, host_os, host_arch)
@@ -92,18 +87,6 @@ pub fn Library.storage_suffix(lib: Library, os: OpSys) -> str {
     }
     let cls = lib.native_classifier_for(os) ?? "INVALID"
     lib.raw_name.with_classifier(cls).to_path(lib.filename)
-}
-
-/// Computes the file name for `os`.
-pub fn Library.file_name_for(lib: Library, os: OpSys) -> str {
-    if (!lib.filename.is_empty()) {
-        return lib.filename.clone()
-    }
-    if (!lib.is_native) {
-        return lib.raw_name.file_name()
-    }
-    let cls = lib.native_classifier_for(os) ?? "INVALID"
-    lib.raw_name.with_classifier(cls).file_name()
 }
 
 /// Computes the resolved on-disk library path, replacing `${arch}` with `arch_bits(arch)`.

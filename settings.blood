@@ -1,12 +1,5 @@
 namespace bloodmc
 
-/// Typed MultiMC-compatible settings definition supporting key aliases and default values.
-pub struct SettingDef {
-    pub id: str,
-    pub aliases: Vec<str>,
-    pub default_value: str,
-}
-
 /// Settings store backed by an `IniFile` with alias fallback and override gating.
 pub struct Settings {
     pub file: IniFile,
@@ -30,11 +23,6 @@ pub fn default_global_settings() -> Settings {
     f.set("AutoCloseConsole", "false")
     f.set("Theme", "bloodmc-crimson")
     Settings { file: move f }
-}
-
-/// Wraps an existing `IniFile` as `Settings`.
-pub fn settings_from_ini(move file: IniFile) -> Settings {
-    Settings { file: move file }
 }
 
 /// Looks up the first matching key from `primary` or `aliases` inside `file`.
@@ -78,31 +66,6 @@ pub fn get_overridden_u64(
     std.num.parse_u64(raw) catch { _ => fallback }
 }
 
-/// Resolves an overridden boolean setting.
-pub fn get_overridden_bool(
-    instance: IniFile,
-    global: IniFile,
-    gate_key: str,
-    value_key: str,
-    fallback: bool,
-) -> bool {
-    let raw = get_overridden(instance, global, gate_key, value_key, if (fallback) { "true" } else { "false" })
-    let lower = std.text.ascii_lower_str(raw)
-    if (lower == "true" || lower == "1" || lower == "yes") {
-        true
-    } else if (lower == "false" || lower == "0" || lower == "no") {
-        false
-    } else {
-        fallback
-    }
-}
-
-/// Resolves instance `OverrideCommands` / legacy alias `OverrideLaunchCmd`.
-pub fn instance_override_commands(instance: IniFile) -> bool {
-    let raw = get_aliased(instance, "OverrideCommands", ["OverrideLaunchCmd"], "false")
-    std.text.ascii_lower_str(raw) == "true"
-}
-
 /// Resolves instance `IntendedVersion` / legacy alias `MinecraftVersion`.
 pub fn instance_intended_version(instance: IniFile) -> str {
     get_aliased(instance, "IntendedVersion", ["MinecraftVersion"], "")
@@ -117,6 +80,5 @@ test "override setting falls back to global when gate disabled" {
 
 test "aliased keys match MultiMC legacy names" {
     let inst = ini_parse("OverrideLaunchCmd=true\nMinecraftVersion=1.20.4\n")
-    assert instance_override_commands(inst)
     assert instance_intended_version(inst) == "1.20.4"
 }
