@@ -714,15 +714,18 @@ pub fn run_cli(args: Vec<str>, use_color: bool, work_dir: str = "") -> u8 needs 
         }
     } catch {
         std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("error: $path")
+            std.sys.Stdio.eprintln("\nSomething went wrong: $path")
+            std.sys.Stdio.eprintln("Tip: Check your internet connection, close any other BloodMC window, or run Settings -> [f] Repair files.")
             1
         },
         std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("error: malformed input")
+            std.sys.Stdio.eprintln("\nA local config or metadata file looks corrupted.")
+            std.sys.Stdio.eprintln("Tip: Open Settings -> [f] Verify / repair game files and try again.")
             1
         },
         std.json.Bad { .. } => {
-            std.sys.Stdio.eprintln("error: invalid JSON")
+            std.sys.Stdio.eprintln("\nReceived invalid data from the server (or a cached JSON file is corrupted).")
+            std.sys.Stdio.eprintln("Tip: Check your internet connection and retry, or run Settings -> [f] Repair files.")
             1
         },
     }
