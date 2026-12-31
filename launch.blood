@@ -84,23 +84,25 @@ pub fn default_fast_jvm_args(min_mb: u64, max_mb: u64, java_ver: JavaVersion, pe
         "-Xms${min_mb}m",
         "-Xmx${max_mb}m",
         "-XX:+UseG1GC",
-        "-XX:+ParallelRefProcEnabled",
-        "-XX:MaxGCPauseMillis=200",
-        "-XX:+UnlockExperimentalVMOptions",
-        "-XX:+DisableExplicitGC",
-        "-XX:G1NewSizePercent=30",
-        "-XX:G1MaxNewSizePercent=40",
-        "-XX:G1HeapRegionSize=8M",
-        "-XX:G1ReservePercent=20",
-        "-XX:G1HeapWastePercent=5",
-        "-XX:G1MixedGCCountTarget=4",
-        "-XX:InitiatingHeapOccupancyPercent=15",
-        "-XX:G1MixedGCLiveThresholdPercent=90",
-        "-XX:G1RSetUpdatingPauseTimePercent=5",
-        "-XX:SurvivorRatio=32",
-        "-XX:+PerfDisableSharedMem",
-        "-XX:MaxTenuringThreshold=1",
     ]
+    if (!java_ver.parseable || java_ver.major < 26) {
+        args.push("-XX:+ParallelRefProcEnabled")
+    }
+    args.push("-XX:MaxGCPauseMillis=200")
+    args.push("-XX:+UnlockExperimentalVMOptions")
+    args.push("-XX:+DisableExplicitGC")
+    args.push("-XX:G1NewSizePercent=30")
+    args.push("-XX:G1MaxNewSizePercent=40")
+    args.push("-XX:G1HeapRegionSize=8M")
+    args.push("-XX:G1ReservePercent=20")
+    args.push("-XX:G1HeapWastePercent=5")
+    args.push("-XX:G1MixedGCCountTarget=4")
+    args.push("-XX:InitiatingHeapOccupancyPercent=15")
+    args.push("-XX:G1MixedGCLiveThresholdPercent=90")
+    args.push("-XX:G1RSetUpdatingPauseTimePercent=5")
+    args.push("-XX:SurvivorRatio=32")
+    args.push("-XX:+PerfDisableSharedMem")
+    args.push("-XX:MaxTenuringThreshold=1")
     if (requires_perm_gen(java_ver)) {
         args.push("-XX:PermSize=${permgen_mb}m")
         args.push("-XX:MaxPermSize=${permgen_mb}m")
