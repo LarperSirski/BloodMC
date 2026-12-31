@@ -29,6 +29,12 @@ blood build
 .\bloodmc.exe
 ```
 
+## Safety & Verification
+
+- **SHA-256 (`bloodmc.exe`):** `54bb23f13f8c9a8dbade57aaf0bacc5da493ee7c8f622e1360083b2820361cf0`
+- **VirusTotal:** [View scan report](https://www.virustotal.com/gui/file/54bb23f13f8c9a8dbade57aaf0bacc5da493ee7c8f622e1360083b2820361cf0)
+- No telemetry, ads, or background services — or build it yourself from source above.
+
 ## Issues
 
 Found a bug or want a feature? Open an issue on [GitHub Issues](https://github.com/LarperSirski/BloodMC/issues).
