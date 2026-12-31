@@ -58,19 +58,24 @@ pub fn check_for_update() -> Option<str> needs { std.sys.Env, std.sys.Process } 
     }
 }
 
-/// Runs the official installer script to update `bloodmc.exe` without touching user data.
+/// Launches the official installer in a detached window after a short delay
+/// so this process can exit and unlock `bloodmc.exe` before replacement.
 pub fn run_self_update() -> bool needs { std.sys.Env, std.sys.Process } {
     if (!std.sys.host_is_windows()) {
         return false
     }
-    let cmd = std.sys.command("powershell.exe")
+    let ps_cmd = "Start-Sleep -Seconds 2; irm $BLOODMC_INSTALL_URL | iex"
+    let cmd = std.sys.command("cmd.exe")
+    cmd.args.push("/d")
+    cmd.args.push("/c")
+    cmd.args.push("start")
+    cmd.args.push("BloodMC Updater")
+    cmd.args.push("powershell.exe")
     cmd.args.push("-NoProfile")
     cmd.args.push("-ExecutionPolicy")
     cmd.args.push("Bypass")
     cmd.args.push("-Command")
-    cmd.args.push("irm $BLOODMC_INSTALL_URL | iex")
-    cmd.stdout = .Inherit
-    cmd.stderr = .Inherit
+    cmd.args.push(ps_cmd)
     let out = std.sys.Process.run_status(cmd) catch { _ => return false }
     out.status is .Code { code: 0 }
 }
