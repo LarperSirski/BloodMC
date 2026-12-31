@@ -627,6 +627,8 @@ fn tui_settings_menu(inst_dir: str, inst_id: str, dir: str, use_color: bool) nee
         tui_option("e", "Rename this instance", use_color)?
         tui_option("r", "Change RAM (min / max MB)", use_color)?
         tui_option("j", "Change Java path (blank = auto)", use_color)?
+        tui_option("t", "Download Temurin JDK (8 / 17 / 21)", use_color)?
+        tui_option("l", "Install Forge / NeoForge loader", use_color)?
         tui_option("f", "Verify / repair game files", use_color)?
         tui_option("d", "Delete this instance", use_color)?
         tui_option("b", "Back", use_color)?
@@ -652,6 +654,55 @@ fn tui_settings_menu(inst_dir: str, inst_id: str, dir: str, use_color: bool) nee
         } else if (c == "j") {
             let jp = prompt_line("  Java executable path (blank = auto): ")? ?? ""
             set_instance_java(inst_dir, jp)?
+        } else if (c == "t") {
+            let maj_s = prompt_line("  JDK major version to install (8, 17, or 21) [21]: ")? ?? "21"
+            let maj = std.num.parse_u64(maj_s.trim()) catch { _ => 21 }
+            let paths = launcher_paths_from_instances_dir(dir)
+            println_out(paint("  Downloading Eclipse Temurin JDK $maj...", p.muted, use_color))?
+            let installed_java = install_temurin_jdk(paths, maj, current_os(), current_arch()) catch {
+                _ => {
+                    println_out(paint("  Failed to download Temurin JDK $maj.", p.danger, use_color))?
+                    tui_pause()?
+                    continue
+                },
+            }
+            set_instance_java(inst_dir, installed_java)?
+            println_out(paint("  Installed & selected: $installed_java", p.success, use_color))?
+            tui_pause()?
+        } else if (c == "l") {
+            let paths = launcher_paths_from_instances_dir(dir)
+            let loader = instance_loader_name(inst_dir)
+            let javas = discover_javas()
+            let java_bin = if pick_java(javas, recommended_java_major(inst.mc_version)) is .Some(ji) { ji.path.clone() } else { java_exe_name() }
+            if (loader == "Forge") {
+                println_out(paint("  Installing Forge for MC ${inst.mc_version}...", p.muted, use_color))?
+                let res = install_forge_client(paths, inst.mc_version, java_bin, paths.root) catch {
+                    _ => {
+                        println_out(paint("  Forge installation failed.", p.danger, use_color))?
+                        tui_pause()?
+                        continue
+                    },
+                }
+                println_out(paint("  Installed $res", p.success, use_color))?
+                tui_pause()?
+            } else if (loader == "NeoForge") {
+                let nf_ver = prompt_line("  NeoForge version (e.g. 21.4.50): ")? ?? ""
+                if (!nf_ver.trim().is_empty()) {
+                    println_out(paint("  Installing NeoForge ${nf_ver.trim()}...", p.muted, use_color))?
+                    let res = install_neoforge_client(paths, nf_ver.trim(), java_bin, paths.root) catch {
+                        _ => {
+                            println_out(paint("  NeoForge installation failed.", p.danger, use_color))?
+                            tui_pause()?
+                            continue
+                        },
+                    }
+                    println_out(paint("  Installed $res", p.success, use_color))?
+                    tui_pause()?
+                }
+            } else {
+                println_out(paint("  Current loader is $loader (Fabric/Quilt auto-install on Play).", p.muted, use_color))?
+                tui_pause()?
+            }
         } else if (c == "f") {
             tui_clear(use_color)?
             let _ = cmd_fetch(inst_id, dir, true, use_color)?
