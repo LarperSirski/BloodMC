@@ -395,7 +395,66 @@ fn tui_install_mod_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env
     }
 }
 
-fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+fn tui_optimize_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let p = palette()
+    let loader = instance_loader_name(inst.path)
+    tui_clear(use_color)?
+    std.sys.Stdio.write_out(banner(use_color))?
+    println_out(heading("BloodMC Optimization Pack  •  ${inst.name}", use_color))?
+    println_out(paint("  Analyzing your PC...", p.muted, use_color))?
+
+    let info = detect_system_info()
+    let plan = build_opt_plan(info)
+
+    tui_clear(use_color)?
+    std.sys.Stdio.write_out(banner(use_color))?
+    println_out(heading("Optimization Plan  •  ${pc_tier_label(info.tier)} PC", use_color))?
+    println_out("")?
+    println_out(kv("Detected RAM", if (info.total_ram_mb > 0) { "${info.total_ram_mb} MB" } else { "unknown" }, use_color))?
+    println_out(kv("CPU Threads", "${info.cpu_threads}", use_color))?
+    println_out("")?
+    println_out(kv("Instance RAM", "${plan.min_ram_mb} – ${plan.max_ram_mb} MB", use_color))?
+    println_out(kv("Render Dist", "${plan.render_distance} chunks", use_color))?
+    println_out(kv("Sim Dist", "${plan.simulation_distance} chunks", use_color))?
+    println_out(kv("Entity Dist", "${plan.entity_distance_pct}%", use_color))?
+    println_out("")?
+    if (loader == "Fabric" || loader == "Quilt") {
+        println_out("  Will install: Sodium, Lithium, FerriteCore, ImmediatelyFast, Entity Culling")?
+    } else {
+        println_out(paint("  Note: Performance mods require Fabric/Quilt (RAM & options.txt will still be tuned).", p.warn, use_color))?
+    }
+    println_out("")?
+    let confirm = prompt_line("  Apply this optimization plan? (y/n): ")? ?? "n"
+    if (std.text.ascii_lower_str(confirm) != "y") {
+        return
+    }
+
+    set_instance_memory(inst.path, plan.min_ram_mb, plan.max_ram_mb)?
+    let game_root = instance_game_root(inst.path)?
+    apply_options_txt(game_root, plan)?
+    println_out(paint("  Applied RAM (${plan.min_ram_mb}–${plan.max_ram_mb} MB) and tuned options.txt.", p.success, use_color))?
+
+    if (loader == "Fabric" || loader == "Quilt") {
+        let mods_dir = std.path.join(game_root, "mods")
+        std.sys.Fs.make_dir_all(mods_dir)?
+        let ok_count: u64 = 0
+        for slug in perf_pack_slugs() {
+            println_out(paint("  Installing $slug...", p.muted, use_color))?
+            let res = modrinth_install_mod(slug, inst.mc_version, loader, mods_dir) catch {
+                _ => {
+                    println_out(paint("    skipped $slug (no version for ${inst.mc_version} yet)", p.warn, use_color))?
+                    continue
+                },
+            }
+            println_out(paint("    installed ${res.filename}", p.success, use_color))?
+            ok_count += 1
+        }
+        println_out(paint_bold("  Done! $ok_count optimization mod(s) installed.", p.success, use_color))?
+    }
+    tui_pause()?
+}
+
+fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let p = palette()
     loop {
         tui_clear(use_color)?
@@ -421,6 +480,7 @@ fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.s
         }
         println_out("")?
         tui_option("i", "Install mod from Modrinth", use_color)?
+        tui_option("x", "Optimize for my PC (BloodMC Pack)", use_color)?
         tui_option("#", "Type mod number to toggle ON / OFF", use_color)?
         tui_option("o", "Open mods folder", use_color)?
         tui_option("b", "Back", use_color)?
@@ -431,6 +491,8 @@ fn tui_mods_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, std.s
             return
         } else if (c == "i") {
             tui_install_mod_menu(inst, use_color)?
+        } else if (c == "x") {
+            tui_optimize_menu(inst, use_color)?
         } else if (c == "o") {
             let root = instance_game_root(inst.path)?
             let mods_dir = std.path.join(root, "mods")
