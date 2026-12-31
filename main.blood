@@ -490,7 +490,7 @@ pub fn run_cli(args: Vec<str>, use_color: bool, work_dir: str = "") -> u8 needs 
     try {
         match cmd {
             "version" | "--version" | "-v" => {
-                println_out(paint_bold("BloodMC 0.1.0", p.scarlet, use_color))?
+                println_out(paint_bold("BloodMC 0.1.1", p.scarlet, use_color))?
                 0
             },
             "theme" => {
