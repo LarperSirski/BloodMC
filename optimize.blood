@@ -122,6 +122,7 @@ pub fn detect_system_info() -> SystemInfo needs { std.sys.Env, std.sys.Process }
 /// Core Modrinth slugs included in the BloodMC Optimization Pack.
 pub fn perf_pack_slugs() -> Vec<str> {
     [
+        "fabric-api",
         "sodium",
         "lithium",
         "ferrite-core",
@@ -177,7 +178,8 @@ test "classify_pc and build_opt_plan" {
 
 test "perf_pack_slugs includes core stack" {
     let slugs = perf_pack_slugs()
-    assert slugs.len() == 5
+    assert slugs.len() == 6
+    assert slugs.contains("fabric-api")
     assert slugs.contains("sodium")
     assert slugs.contains("lithium")
     assert slugs.contains("ferrite-core")

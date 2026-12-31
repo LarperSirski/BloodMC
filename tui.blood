@@ -419,7 +419,7 @@ fn tui_optimize_menu(inst: InstanceInfo, use_color: bool) needs { std.sys.Env, s
     println_out(kv("Entity Dist", "${plan.entity_distance_pct}%", use_color))?
     println_out("")?
     if (loader == "Fabric" || loader == "Quilt") {
-        println_out("  Will install: Sodium, Lithium, FerriteCore, ImmediatelyFast, Entity Culling")?
+        println_out("  Will install: Fabric API, Sodium, Lithium, FerriteCore, ImmediatelyFast, Entity Culling")?
     } else {
         println_out(paint("  Note: Performance mods require Fabric/Quilt (RAM & options.txt will still be tuned).", p.warn, use_color))?
     }
