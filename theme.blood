@@ -146,8 +146,8 @@ pub fn banner(use_color: bool) -> str {
     out.push_byte('\n')
     out.push_str(paint("  fast Minecraft launcher core in Blood  ", p.rose, use_color))
     out.push_str(paint("•", p.scarlet, use_color))
-    out.push_str(paint("  v0.1.0\n", p.muted, use_color))
-    out.to_str() catch { _ => "BloodMC v0.1.0\n" }
+    out.push_str(paint("  v$BLOODMC_VERSION\n", p.muted, use_color))
+    out.to_str() catch { _ => "BloodMC v$BLOODMC_VERSION\n" }
 }
 
 /// Renders a crisp section heading in BloodMC scarlet.
