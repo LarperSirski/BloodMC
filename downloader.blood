@@ -414,23 +414,79 @@ pub fn fetch_version_artifacts(
                 let objs = parse_asset_index(idx_text)?
                 let n = objs.len()
                 if (verbose) { std.sys.Stdio.write_out("  checking $n assets (index ${ai.id})\n")? }
+                let missing: Vec<AssetObject> = Vec.new()
                 loop (j: u64 = 0) {
                     if (j >= n) { break }
                     let obj = objs[j]
                     let obj_path = paths.asset_object_path(obj.hash)
-                    let url = asset_object_url(obj.hash)
-                    let dl = download_file_verified(url, obj_path, obj.hash, obj.size.to_i64(), false, fast_verify)?
-                    if (dl) {
-                        assets_downloaded += 1
-                    } else {
+                    if (verify_cached_file(obj_path, obj.hash, obj.size.to_i64(), fast_verify)) {
                         assets_cached += 1
-                    }
-                    if (verbose && (((j + 1) % 25 == 0) || (j + 1 == n))) {
-                        std.sys.Stdio.write_out(render_progress_bar("assets", j + 1, n, assets_downloaded, assets_cached))?
+                    } else {
+                        missing.push(AssetObject { name: obj.name.clone(), hash: obj.hash.clone(), size: obj.size })
                     }
                     continue(j + 1)
                 }
-                if (verbose && n > 0) {
+
+                let m = missing.len()
+                if (m > 0) {
+                    if (verbose) { std.sys.Stdio.write_out("  downloading $m missing assets in parallel (max 8)...\n")? }
+                    let cfg_path = std.path.join(paths.meta_dir, ".curl_assets.cfg")
+                    let cfg = std.bytes.Bytes.with_capacity(m * 160)
+                    loop (k: u64 = 0) {
+                        if (k >= m) { break }
+                        let obj = missing[k]
+                        let obj_path = paths.asset_object_path(obj.hash)
+                        let parent = std.path.parent(obj_path) catch { NotFound => "" }
+                        if (!parent.is_empty()) {
+                            std.sys.Fs.make_dir_all(parent)?
+                        }
+                        let url = asset_object_url(obj.hash)
+                        cfg.push_str("url = \"$url\"\n")
+                        cfg.push_str("output = \"$obj_path\"\n")
+                        continue(k + 1)
+                    }
+                    std.sys.Fs.make_dir_all(paths.meta_dir)?
+                    std.sys.Fs.write_atomic(cfg_path, cfg.view_of())?
+
+                    let cmd = std.sys.command(curl_exe_name())
+                    cmd.args.push("--parallel")
+                    cmd.args.push("--parallel-max")
+                    cmd.args.push("8")
+                    cmd.args.push("--fail")
+                    cmd.args.push("--silent")
+                    cmd.args.push("--show-error")
+                    cmd.args.push("--location")
+                    cmd.args.push("--retry")
+                    cmd.args.push("2")
+                    cmd.args.push("--connect-timeout")
+                    cmd.args.push("15")
+                    cmd.args.push("-K")
+                    cmd.args.push(cfg_path.clone())
+                    let _ = std.sys.Process.run_status(cmd)?
+                    std.sys.Fs.remove(cfg_path) catch { _ => () }
+
+                    loop (k: u64 = 0) {
+                        if (k >= m) { break }
+                        let obj = missing[k]
+                        let obj_path = paths.asset_object_path(obj.hash)
+                        if (verify_cached_file(obj_path, obj.hash, obj.size.to_i64(), fast_verify)) {
+                            assets_downloaded += 1
+                        } else {
+                            let url = asset_object_url(obj.hash)
+                            if (download_file_verified(url, obj_path, obj.hash, obj.size.to_i64(), true, fast_verify)?) {
+                                assets_downloaded += 1
+                            }
+                        }
+                        if (verbose && (((k + 1) % 25 == 0) || (k + 1 == m))) {
+                            std.sys.Stdio.write_out(render_progress_bar("assets", assets_cached + k + 1, n, assets_downloaded, assets_cached))?
+                        }
+                        continue(k + 1)
+                    }
+                    if (verbose) {
+                        std.sys.Stdio.write_out("\n")?
+                    }
+                } else if (verbose && n > 0) {
+                    std.sys.Stdio.write_out(render_progress_bar("assets", n, n, 0, assets_cached))?
                     std.sys.Stdio.write_out("\n")?
                 }
             }
