@@ -5,11 +5,23 @@ fn println_out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$s\n")?
 }
 
-/// Returns the default BloodMC instances root (`$BLOODMC_DIR/instances` or `~/.local/share/bloodmc/instances`).
+/// Returns the default BloodMC instances root (`$BLOODMC_DIR/instances`, `%LOCALAPPDATA%/BloodMC/instances` on Windows, or `~/.local/share/bloodmc/instances`).
 pub fn default_instances_dir() -> str needs { std.sys.Env } {
     if std.sys.Env.var("BLOODMC_DIR") is .Some(d) {
         if (!d.is_empty()) {
             return std.path.join(d, "instances")
+        }
+    }
+    if (std.sys.host_is_windows()) {
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(la) {
+            if (!la.is_empty()) {
+                return std.path.join(std.path.join(la, "BloodMC"), "instances")
+            }
+        }
+        if std.sys.Env.var("USERPROFILE") is .Some(up) {
+            if (!up.is_empty()) {
+                return std.path.join(std.path.join(up, ".bloodmc"), "instances")
+            }
         }
     }
     if std.sys.Env.var("HOME") is .Some(h) {
@@ -490,7 +502,7 @@ pub fn run_cli(args: Vec<str>, use_color: bool, work_dir: str = "") -> u8 needs 
     try {
         match cmd {
             "version" | "--version" | "-v" => {
-                println_out(paint_bold("BloodMC 0.1.2", p.scarlet, use_color))?
+                println_out(paint_bold("BloodMC 0.1.3", p.scarlet, use_color))?
                 0
             },
             "theme" => {
