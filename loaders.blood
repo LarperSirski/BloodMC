@@ -152,6 +152,108 @@ pub fn apply_loader_to_profile(
     }
 }
 
+/// Returns Forge's official `promotions_slim.json` URL (maps `<mc>-recommended` / `<mc>-latest` to build versions).
+pub const FORGE_PROMOTIONS_URL: str = "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+
+/// Picks the recommended (or latest) Forge build version for `mc_version` from `promotions_slim.json`.
+pub fn parse_forge_promo_version(src: str, mc_version: str) -> Option<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(src))
+    if root.opt_field("promos")? is .Some(pc) {
+        if pc.opt_str("$mc_version-recommended")? is .Some(rec) {
+            if (!rec.is_empty()) { return .Some(rec) }
+        }
+        if pc.opt_str("$mc_version-latest")? is .Some(lat) {
+            if (!lat.is_empty()) { return .Some(lat) }
+        }
+    }
+    .None
+}
+
+/// Returns the official Forge installer JAR URL for `(mc_version, forge_build)`.
+pub fn forge_installer_url(mc_version: str, forge_build: str) -> str {
+    let full = "$mc_version-$forge_build"
+    "https://maven.minecraftforge.net/net/minecraftforge/forge/$full/forge-$full-installer.jar"
+}
+
+/// Downloads and runs the official Forge headless client installer into `install_root`.
+pub fn install_forge_client(
+    paths: LauncherPaths,
+    mc_version: str,
+    java_bin: str,
+    install_root: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let loaders_dir = std.path.join(paths.meta_dir, "loaders")
+    std.sys.Fs.make_dir_all(loaders_dir)?
+    let promo_path = std.path.join(loaders_dir, "forge_promotions.json")
+    let _ = download_file_verified(FORGE_PROMOTIONS_URL, promo_path, "", -1, true, true)?
+    let promo_text = std.sys.Fs.read_text(promo_path)?
+    let .Some(build) = parse_forge_promo_version(promo_text, mc_version)? else {
+        fail io_err("No Forge release found for Minecraft $mc_version")
+    }
+    let url = forge_installer_url(mc_version, build)
+    let jar_path = std.path.join(loaders_dir, "forge-$mc_version-$build-installer.jar")
+    let _ = download_file_verified(url, jar_path, "", -1, false, true)?
+
+    let cmd = std.sys.command(java_bin)
+    cmd.args.push("-jar")
+    cmd.args.push(jar_path.clone())
+    cmd.args.push("--installClient")
+    cmd.args.push(install_root.clone())
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.sys.Nonzero { .. } => fail io_err("Forge installer failed for $mc_version-$build"),
+    }
+    "$mc_version-forge-$build"
+}
+
+/// Returns the NeoForge Maven metadata XML URL for discovering the latest build.
+pub const NEOFORGE_METADATA_URL: str = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
+
+/// Returns the official NeoForge installer JAR URL for a specific `neoforge_ver`.
+pub fn neoforge_installer_url(neoforge_ver: str) -> str {
+    "https://maven.neoforged.net/releases/net/neoforged/neoforge/$neoforge_ver/neoforge-$neoforge_ver-installer.jar"
+}
+
+/// Downloads and runs the official NeoForge headless client installer for `neoforge_ver`.
+pub fn install_neoforge_client(
+    paths: LauncherPaths,
+    neoforge_ver: str,
+    java_bin: str,
+    install_root: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let loaders_dir = std.path.join(paths.meta_dir, "loaders")
+    std.sys.Fs.make_dir_all(loaders_dir)?
+    let url = neoforge_installer_url(neoforge_ver)
+    let jar_path = std.path.join(loaders_dir, "neoforge-$neoforge_ver-installer.jar")
+    let _ = download_file_verified(url, jar_path, "", -1, false, true)?
+
+    let cmd = std.sys.command(java_bin)
+    cmd.args.push("-jar")
+    cmd.args.push(jar_path.clone())
+    cmd.args.push("--installClient")
+    cmd.args.push(install_root.clone())
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.sys.Nonzero { .. } => fail io_err("NeoForge installer failed for $neoforge_ver"),
+    }
+    "neoforge-$neoforge_ver"
+}
+
+test "parse forge promotions json" {
+    let raw = "{\"promos\":{\"1.20.4-recommended\":\"49.1.0\",\"1.20.4-latest\":\"49.1.5\"}}"
+    if parse_forge_promo_version(raw, "1.20.4")? is .Some(v) {
+        assert v == "49.1.0"
+    } else {
+        assert false
+    }
+    assert forge_installer_url("1.20.4", "49.1.0").contains("forge-1.20.4-49.1.0-installer.jar")
+    assert neoforge_installer_url("21.4.50").contains("neoforge-21.4.50-installer.jar")
+}
+
 test "parse fabric loader versions prefers stable" {
     let raw = "[{\"loader\":{\"version\":\"0.16.10\",\"stable\":false}},{\"loader\":{\"version\":\"0.16.9\",\"stable\":true}}]"
     if parse_latest_loader_version(raw)? is .Some(v) {

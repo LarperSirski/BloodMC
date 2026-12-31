@@ -1,0 +1,43 @@
+name: Release BloodMC
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.28
+        shell: pwsh
+        run: |
+          $ver = "0.0.28"
+          $zip = "blood-$ver-windows-x86_64.zip"
+          $url = "https://github.com/anomalyco/blood/releases/download/v$ver/$zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\blood" -Force
+          $binDir = Get-ChildItem -Path "$env:RUNNER_TEMP\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1 -ExpandProperty DirectoryName
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
+
+      - name: Check, Test, and Build
+        shell: pwsh
+        run: |
+          blood check
+          blood test --all-reaching
+          blood build
+          $hash = (Get-FileHash .\bloodmc.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  bloodmc.exe" | Set-Content -Path SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            bloodmc.exe
+            SHA256SUMS.txt
+          generate_release_notes: true

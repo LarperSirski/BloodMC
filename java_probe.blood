@@ -175,6 +175,60 @@ pub fn pick_java(javas: Vec<JavaInstall>, required_major: u64) -> Option<JavaIns
     })
 }
 
+/// Returns the official Adoptium API v3 download URL for Eclipse Temurin JDK `major`.
+pub fn temurin_jdk_url(major: u64, host_os: OpSys, host_arch: Arch) -> str {
+    let os_s = match host_os {
+        .Windows => "windows",
+        .OSX => "mac",
+        _ => "linux",
+    }
+    let arch_s = match host_arch {
+        .Arm64 => "aarch64",
+        _ => "x64",
+    }
+    "https://api.adoptium.net/v3/binary/latest/$major/ga/$os_s/$arch_s/jdk/hotspot/normal/eclipse?project=jdk"
+}
+
+/// Downloads and extracts Eclipse Temurin JDK `major` into `<launcher_root>/java/jdk-<major>/`.
+/// Returns the path to the extracted `java.exe` / `java` binary.
+pub fn install_temurin_jdk(
+    paths: LauncherPaths,
+    major: u64,
+    host_os: OpSys,
+    host_arch: Arch,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let java_root = std.path.join(paths.root, "java")
+    let dest_dir = std.path.join(java_root, "jdk-$major")
+    std.sys.Fs.make_dir_all(dest_dir)?
+
+    let archive = std.path.join(java_root, "temurin-$major.zip")
+    let url = temurin_jdk_url(major, host_os, host_arch)
+    let _ = download_file_verified(url, archive, "", -1, true, true)?
+
+    let tar_cmd = std.sys.command(tar_exe_name())
+    tar_cmd.args.push("-xf")
+    tar_cmd.args.push(archive.clone())
+    tar_cmd.args.push("-C")
+    tar_cmd.args.push(dest_dir.clone())
+    let _ = std.sys.Process.run(tar_cmd) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.sys.Nonzero { .. } => fail io_err("Failed to extract Temurin JDK $major"),
+    }
+    std.sys.Fs.remove(archive) catch { _ => () }
+
+    let exe = java_exe_name()
+    let entries = std.sys.Fs.list(dest_dir)?
+    for e in entries {
+        if (e.kind == .Dir) {
+            let candidate = std.path.join(std.path.join(std.path.join(dest_dir, e.name), "bin"), exe)
+            if (std.sys.Fs.exists(candidate)?) {
+                return candidate
+            }
+        }
+    }
+    fail io_err("Extracted JDK $major but could not locate bin/$exe")
+}
+
 test "parse openjdk and oracle java -version output" {
     let o1 = "openjdk version \"21.0.5\" 2024-10-15\nOpenJDK Runtime Environment (build 21.0.5+11)\nOpenJDK 64-Bit Server VM"
     let v1 = parse_java_version_output(o1)
